@@ -1,0 +1,53 @@
+name: "smollm2"
+backend: "metal"
+max_batch_size: 0
+
+input [
+  {
+    name: "PROMPT"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+  },
+  {
+    name: "MAX_TOKENS"
+    data_type: TYPE_INT32
+    dims: [ 1 ]
+    optional: true
+  },
+  {
+    name: "TEMPERATURE"
+    data_type: TYPE_FP32
+    dims: [ 1 ]
+    optional: true
+  }
+]
+
+output [
+  {
+    name: "REPLY"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+  },
+  {
+    name: "METRICS"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+  }
+]
+
+instance_group [
+  {
+    count: 1
+    kind: KIND_CPU
+  }
+]
+
+parameters: {
+  key: "max_new_tokens"
+  value: { string_value: "96" }
+}
+
+parameters: {
+  key: "temperature"
+  value: { string_value: "0.0" }
+}

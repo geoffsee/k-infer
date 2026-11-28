@@ -1,0 +1,31 @@
+product: jvm/app
+
+repositories:
+  - mavenLocal
+  - id: central-portal-snapshots
+    url: https://central.sonatype.com/repository/maven-snapshots/
+
+dependencies:
+  - //core
+  - $ktor.server.core
+  - $ktor.server.netty
+  - $ktor.server.cors
+  - $ktor.server.contentNegotiation
+  - $ktor.serialization.kotlinx.json
+  - $libs.logback.classic
+  - $libs.koog.agents
+  - $libs.javacpp
+  - org.bytedeco:javacpp:1.5.15-SNAPSHOT:macosx-arm64
+  - $libs.tritonserver
+  - org.bytedeco:tritonserver:2.71.0-1.5.15-LOCAL:macosx-arm64
+  - org.bytedeco:tritonserver:2.71.0-1.5.15-LOCAL:macosx-arm64-redist
+
+settings:
+  ktor: enabled
+  kotlin:
+    serialization: enabled
+  jvm:
+    mainClass: org.gsio.kkt.server.ApplicationKt
+
+test-dependencies:
+  - $ktor.server.testHost

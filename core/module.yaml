@@ -1,0 +1,10 @@
+product:
+  type: kmp/lib
+  platforms: [ jvm, wasmJs ]
+
+dependencies:
+  - $kotlin.serialization.json
+
+settings:
+  kotlin:
+    serialization: enabled
