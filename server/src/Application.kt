@@ -20,21 +20,18 @@ import io.ktor.server.routing.routing
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import org.gsio.kkt.CancelLoadResponse
 import org.gsio.kkt.ChatRequest
 import org.gsio.kkt.ChatResponse
+import org.gsio.kkt.ModelLoadProgress
 import org.gsio.kkt.RuntimeSettingsRequest
 import org.gsio.kkt.SessionClearResponse
 import org.gsio.kkt.StopResponse
 import org.gsio.kkt.StreamEvent
 
 fun main() {
-    val config = RuntimeConfig()
-    val snap = config.snapshot()
-    val triton = TritonMetalService.tryCreateFromEnvironment(
-        explicitModelRepo = snap.modelRepositoryPath,
-        modelName = snap.modelName,
-    )
-    val chat = ChatService(config = config, tritonMetal = triton)
+    // Start HTTP first; ChatService loads Metal asynchronously and reports progress on /health.
+    val chat = ChatService(config = RuntimeConfig())
     embeddedServer(
         Netty,
         port = 8080,
@@ -44,10 +41,7 @@ fun main() {
 }
 
 fun Application.module(
-    chat: ChatService = ChatService(
-        config = RuntimeConfig(),
-        tritonMetal = TritonMetalService.tryCreateFromEnvironment(),
-    ),
+    chat: ChatService = ChatService(config = RuntimeConfig()),
 ) {
     val json = Json {
         encodeDefaults = true
@@ -69,10 +63,28 @@ fun Application.module(
                 appendLine("Chat server is running.")
                 appendLine("POST /chat or /chat/stream to talk.")
                 appendLine("GET  /health for backend status.")
+                appendLine("GET  /model/load/stream for model-load progress.")
             }
         }
         get("/health") {
             call.respond(chat.health())
+        }
+        get("/model/load/stream") {
+            call.respondTextWriter(contentType = ContentType.Application.Json) {
+                chat.streamModelLoad().collect { progress ->
+                    appendLine(json.encodeToString(ModelLoadProgress.serializer(), progress))
+                    flush()
+                }
+            }
+        }
+        post("/model/load/cancel") {
+            val progress = chat.cancelMetalLoad()
+            call.respond(
+                CancelLoadResponse(
+                    cancelled = progress.state == "cancelled",
+                    modelLoad = progress,
+                ),
+            )
         }
         post("/settings") {
             val request = call.receive<RuntimeSettingsRequest>()

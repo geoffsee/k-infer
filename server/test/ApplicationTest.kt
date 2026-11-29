@@ -12,11 +12,15 @@ import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.Json
+import org.gsio.kkt.CancelLoadResponse
 import org.gsio.kkt.ChatRequest
 import org.gsio.kkt.ChatResponse
+import org.gsio.kkt.ModelLoadProgress
 import org.gsio.kkt.ServerHealthResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -67,6 +71,62 @@ class ApplicationTest {
         val health = chatClient().get("/health").body<ServerHealthResponse>()
         assertEquals("echo", health.mode)
         assertTrue(health.setupHints.isNotEmpty())
+        assertNotNull(health.modelLoad)
+        assertEquals("idle", health.modelLoad!!.state)
+    }
+
+    @Test
+    fun testModelLoadStreamEmitsTerminalForEcho() = testApplication {
+        application {
+            module(echoService())
+        }
+        val response = client.get("/model/load/stream")
+        assertEquals(HttpStatusCode.OK, response.status)
+        val lines = response.bodyAsText().lines().filter { it.isNotBlank() }
+        assertTrue(lines.isNotEmpty())
+        val progress = Json { ignoreUnknownKeys = true }
+            .decodeFromString(ModelLoadProgress.serializer(), lines.first())
+        assertEquals("idle", progress.state)
+    }
+
+    @Test
+    fun testCancelLoadWhenIdleIsNoOp() = testApplication {
+        application {
+            module(echoService())
+        }
+        val response = chatClient().post("/model/load/cancel")
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.body<CancelLoadResponse>()
+        assertFalse(body.cancelled)
+        assertEquals("idle", body.modelLoad.state)
+    }
+
+    @Test
+    fun testHealthReportsReadyModelLoad() = testApplication {
+        val triton = TritonMetalService.tryCreateFromEnvironment()
+        if (triton == null) {
+            println("SKIP model-load health: set TRITON_MODEL_REPOSITORY (+ optional TRITON_MODEL_NAME)")
+            return@testApplication
+        }
+        application {
+            module(
+                ChatService(
+                    config = RuntimeConfig(
+                        initialOpenAiKey = null,
+                        initialGroqKey = null,
+                        initialBackend = PreferredBackend.Auto,
+                        initialModelName = triton.modelName,
+                        initialModelRepositoryPath = triton.repositoryPath,
+                    ),
+                    initialTritonMetal = triton,
+                    startMetalAsync = false,
+                ),
+            )
+        }
+        val health = chatClient().get("/health").body<ServerHealthResponse>()
+        assertEquals("ready", health.modelLoad?.state)
+        assertEquals(100, health.modelLoad?.percent)
+        assertEquals(triton.modelName, health.modelLoad?.modelName)
     }
 
     @Test
@@ -87,7 +147,8 @@ class ApplicationTest {
                         initialModelName = triton.modelName,
                         initialModelRepositoryPath = triton.repositoryPath,
                     ),
-                    tritonMetal = triton,
+                    initialTritonMetal = triton,
+                    startMetalAsync = false,
                 ),
             )
         }
@@ -135,7 +196,8 @@ class ApplicationTest {
             initialGroqKey = null,
             initialBackend = PreferredBackend.Echo,
         ),
-        tritonMetal = null,
+        initialTritonMetal = null,
+        startMetalAsync = false,
     )
 
     private fun ApplicationTestBuilder.chatClient() = createClient {

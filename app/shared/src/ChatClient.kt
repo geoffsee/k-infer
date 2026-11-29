@@ -6,6 +6,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsChannel
@@ -54,6 +55,31 @@ class ChatClient(
 
     suspend fun stop(sessionId: String) {
         http.post("$baseUrl/sessions/$sessionId/stop")
+    }
+
+    suspend fun cancelModelLoad(): CancelLoadResponse =
+        http.post("$baseUrl/model/load/cancel").body()
+
+    fun modelLoadStream(): Flow<ModelLoadProgress> = flow {
+        try {
+            http.prepareGet("$baseUrl/model/load/stream").execute { response ->
+                val channel = response.bodyAsChannel()
+                while (!channel.isClosedForRead) {
+                    val line = channel.readLine() ?: break
+                    if (line.isBlank()) continue
+                    emit(json.decodeFromString(ModelLoadProgress.serializer(), line))
+                }
+            }
+        } catch (error: Exception) {
+            val (messageText, _) = ConnectionHints.forThrowable(error, baseUrl)
+            emit(
+                ModelLoadProgress(
+                    state = "failed",
+                    message = messageText,
+                    error = "Could not stream model-load progress.",
+                ),
+            )
+        }
     }
 
     suspend fun send(sessionId: String, message: String): ChatResponse {

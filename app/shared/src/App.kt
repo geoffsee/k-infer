@@ -47,21 +47,36 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
         var sending by remember { mutableStateOf(false) }
         var sessionId by remember { mutableStateOf(newSessionId()) }
         var health by remember { mutableStateOf<ServerHealthResponse?>(null) }
+        var liveLoad by remember { mutableStateOf<ModelLoadProgress?>(null) }
         var lastMetrics by remember { mutableStateOf<GenerationMetrics?>(null) }
         var statusNote by remember { mutableStateOf("Connecting…") }
         var showSettings by remember { mutableStateOf(false) }
         var modelMenuOpen by remember { mutableStateOf(false) }
         var streamJob by remember { mutableStateOf<Job?>(null) }
+        var loadStreamEpoch by remember { mutableStateOf(0) }
         val scope = rememberCoroutineScope()
         val listState = rememberLazyListState()
 
         suspend fun refreshHealth() {
             try {
+                val wasLoading = liveLoad?.state == "loading"
                 val h = chatClient.health()
                 health = h
                 lastMetrics = h.lastMetrics ?: lastMetrics
-                statusNote = h.setupHints.firstOrNull()
-                    ?: "Backend: ${h.mode}"
+                val load = h.modelLoad
+                liveLoad = load
+                statusNote = when (load?.state) {
+                    "loading" -> load.message ?: "Loading model…"
+                    "failed", "cancelled" -> listOfNotNull(load.message, load.error).joinToString(" — ")
+                    "ready" -> buildString {
+                        append(h.setupHints.firstOrNull() ?: "Backend: ${h.mode}")
+                        (h.lastModelLoadMs ?: load.lastLoadMs)?.let { append(" · last load ${it}ms") }
+                    }
+                    else -> h.setupHints.firstOrNull() ?: "Backend: ${h.mode}"
+                }
+                if (load?.state == "loading" && !wasLoading) {
+                    loadStreamEpoch += 1
+                }
             } catch (error: Exception) {
                 val (msg, hint) = ConnectionHints.forThrowable(error, chatClient.baseUrl)
                 health = null
@@ -71,6 +86,19 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
 
         LaunchedEffect(Unit) {
             refreshHealth()
+        }
+
+        // Push model-load progress instead of polling /health.
+        LaunchedEffect(loadStreamEpoch) {
+            if (liveLoad?.state != "loading" && health?.modelLoad?.state != "loading") return@LaunchedEffect
+            chatClient.modelLoadStream().collect { update ->
+                liveLoad = update
+                health = health?.copy(modelLoad = update)
+                statusNote = update.message ?: statusNote
+                if (update.state != "loading") {
+                    refreshHealth()
+                }
+            }
         }
 
         fun newChat() {
@@ -192,6 +220,7 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
 
             StatusStrip(
                 health = health,
+                liveLoad = liveLoad,
                 metrics = lastMetrics,
                 modelMenuOpen = modelMenuOpen,
                 onModelMenuChange = { modelMenuOpen = it },
@@ -204,6 +233,13 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
                         }
                     }
                 },
+                onCancelLoad = {
+                    scope.launch {
+                        runCatching { chatClient.cancelModelLoad() }
+                        refreshHealth()
+                    }
+                },
+                sendBlocked = liveLoad?.state == "loading",
             )
 
             LazyColumn(
@@ -221,18 +257,24 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val modelLoading = liveLoad?.state == "loading"
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Message") },
+                    placeholder = {
+                        Text(if (modelLoading) "Waiting for model…" else "Message")
+                    },
                     singleLine = true,
-                    enabled = !sending,
+                    enabled = !sending && !modelLoading,
                 )
                 if (sending) {
                     Button(onClick = ::stop) { Text("Stop") }
                 } else {
-                    Button(onClick = ::send, enabled = draft.isNotBlank()) { Text("Send") }
+                    Button(
+                        onClick = ::send,
+                        enabled = draft.isNotBlank() && !modelLoading,
+                    ) { Text("Send") }
                 }
             }
         }
@@ -258,10 +300,13 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
 @Composable
 private fun StatusStrip(
     health: ServerHealthResponse?,
+    liveLoad: ModelLoadProgress?,
     metrics: GenerationMetrics?,
     modelMenuOpen: Boolean,
     onModelMenuChange: (Boolean) -> Unit,
     onSelectModel: (String) -> Unit,
+    onCancelLoad: () -> Unit,
+    sendBlocked: Boolean = false,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -287,7 +332,10 @@ private fun StatusStrip(
             }
             val models = health?.availableModels.orEmpty()
             if (models.isNotEmpty()) {
-                OutlinedButton(onClick = { onModelMenuChange(true) }) {
+                OutlinedButton(
+                    onClick = { onModelMenuChange(true) },
+                    enabled = !sendBlocked,
+                ) {
                     Text("Model: ${health?.selectedModel ?: "—"}")
                 }
                 DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { onModelMenuChange(false) }) {
@@ -300,7 +348,9 @@ private fun StatusStrip(
                 }
             }
         }
-        if (metrics != null) {
+        if (liveLoad?.state == "loading") {
+            ModelLoadInlineProgress(progress = liveLoad, onCancel = onCancelLoad)
+        } else if (metrics != null) {
             Text(
                 text = buildString {
                     metrics.ttftMs?.let { append("TTFT ${it.toInt()}ms  ") }

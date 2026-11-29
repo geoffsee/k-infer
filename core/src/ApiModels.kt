@@ -38,6 +38,39 @@ data class StreamEvent(
 )
 
 @Serializable
+data class ModelLoadStage(
+    val id: String,
+    val label: String,
+    /** pending | active | done | failed | skipped */
+    val state: String = "pending",
+    val durationMs: Long? = null,
+)
+
+@Serializable
+data class ModelLoadProgress(
+    /** idle | loading | ready | failed | skipped | cancelled */
+    val state: String = "idle",
+    /** resolve | jni | options | server | model_ready | warmup | done */
+    val stage: String? = null,
+    val message: String? = null,
+    /** Approximate 0–100 progress for UI bars. */
+    val percent: Int? = null,
+    val modelName: String? = null,
+    val error: String? = null,
+    val totalBytes: Long? = null,
+    val bytesLoaded: Long? = null,
+    val etaMs: Long? = null,
+    val stages: List<ModelLoadStage> = emptyList(),
+    val lastLoadMs: Long? = null,
+) {
+    fun isTerminal(): Boolean = state in TERMINAL_STATES
+
+    companion object {
+        val TERMINAL_STATES = setOf("ready", "failed", "skipped", "cancelled", "idle")
+    }
+}
+
+@Serializable
 data class ServerHealthResponse(
     val mode: String,
     val tritonApiVersion: String? = null,
@@ -52,6 +85,8 @@ data class ServerHealthResponse(
     val hasGroqKey: Boolean = false,
     val lastMetrics: GenerationMetrics? = null,
     val setupHints: List<String> = emptyList(),
+    val modelLoad: ModelLoadProgress? = null,
+    val lastModelLoadMs: Long? = null,
 )
 
 @Serializable
@@ -87,4 +122,10 @@ data class SessionClearResponse(
 data class StopResponse(
     val stopped: Boolean,
     val sessionId: String,
+)
+
+@Serializable
+data class CancelLoadResponse(
+    val cancelled: Boolean,
+    val modelLoad: ModelLoadProgress,
 )

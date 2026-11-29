@@ -1,22 +1,12 @@
 package org.gsio.kkt
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import kotlinx.coroutines.Dispatchers
@@ -25,21 +15,22 @@ import kotlinx.coroutines.withContext
 
 fun main() = application {
     val server = remember { ServerBootstrap() }
-    var phase by remember { mutableStateOf(BootPhase.Starting) }
+    var phase by remember { mutableStateOf(BootPhase.StartingServer) }
     var status by remember { mutableStateOf("Starting chat server…") }
     var error by remember { mutableStateOf<String?>(null) }
     var bootGeneration by remember { mutableStateOf(0) }
+    val chatClient = remember { ChatClient() }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(bootGeneration) {
-        phase = BootPhase.Starting
+        phase = BootPhase.StartingServer
         error = null
         status = "Starting chat server…"
         try {
             withContext(Dispatchers.IO) {
                 server.ensureRunning { message -> status = message }
             }
-            phase = BootPhase.Ready
+            phase = BootPhase.WaitingModel
         } catch (t: Throwable) {
             val (msg, hint) = ConnectionHints.forThrowable(t)
             error = "$msg\n$hint"
@@ -58,39 +49,36 @@ fun main() = application {
     ) {
         MaterialTheme {
             when (phase) {
-                BootPhase.Starting -> BootScreen(status = status, error = null, onRetry = null)
-                BootPhase.Failed -> BootScreen(
-                    status = status,
-                    error = error,
-                    onRetry = {
-                        scope.launch { bootGeneration += 1 }
-                    },
+                BootPhase.StartingServer -> ModelLoadGateScreen(
+                    title = "k-infer",
+                    progress = ModelLoadProgress(
+                        state = "loading",
+                        message = status,
+                        percent = null,
+                    ),
+                    waitingServer = true,
+                    error = null,
+                    onCancel = null,
+                    onRetry = null,
+                    onContinueAnyway = null,
                 )
-                BootPhase.Ready -> App()
+                BootPhase.Failed -> ModelLoadGateScreen(
+                    title = "k-infer",
+                    progress = null,
+                    waitingServer = false,
+                    error = error,
+                    onCancel = null,
+                    onRetry = { scope.launch { bootGeneration += 1 } },
+                    onContinueAnyway = null,
+                )
+                BootPhase.WaitingModel -> ModelLoadGate(
+                    chatClient = chatClient,
+                    allowContinueOnFailure = true,
+                    onReady = { App(chatClient = chatClient) },
+                )
             }
         }
     }
 }
 
-private enum class BootPhase { Starting, Ready, Failed }
-
-@androidx.compose.runtime.Composable
-private fun BootScreen(status: String, error: String?, onRetry: (() -> Unit)?) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text("k-infer", style = MaterialTheme.typography.headlineMedium)
-        if (error == null) {
-            CircularProgressIndicator()
-        }
-        Text(status)
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error)
-            if (onRetry != null) {
-                Button(onClick = onRetry) { Text("Retry") }
-            }
-        }
-    }
-}
+private enum class BootPhase { StartingServer, WaitingModel, Failed }

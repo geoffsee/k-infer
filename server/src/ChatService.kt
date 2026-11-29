@@ -2,17 +2,23 @@ package org.gsio.kkt.server
 
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.runBlocking
 import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ConnectionHints
 import org.gsio.kkt.GenerationMetrics
+import org.gsio.kkt.ModelLoadProgress
 import org.gsio.kkt.RuntimeSettingsRequest
 import org.gsio.kkt.RuntimeSettingsResponse
 import org.gsio.kkt.ServerHealthResponse
@@ -23,34 +29,105 @@ import org.gsio.kkt.StreamEvent
  * 1. Local Triton Metal when preferred/available,
  * 2. OpenAI or Groq cloud keys when configured,
  * 3. Echo fallback otherwise.
+ *
+ * Metal model load runs asynchronously so `/health` and `/model/load/stream` can report
+ * staged progress while the HTTP server is already up.
  */
 class ChatService(
     val config: RuntimeConfig = RuntimeConfig(),
-    private var tritonMetal: TritonMetalService? = null,
+    initialTritonMetal: TritonMetalService? = null,
     private val cloud: CloudLlmClient = CloudLlmClient(),
+    startMetalAsync: Boolean = initialTritonMetal == null,
 ) : AutoCloseable {
 
     private val systemPrompt = "You are a helpful assistant. Answer concisely."
     private val sessions = ConcurrentHashMap<String, ArrayDeque<Pair<String, String>>>()
     private val activeJobs = ConcurrentHashMap<String, AtomicReference<Job?>>()
+    private val tritonMetal = AtomicReference(initialTritonMetal)
+    private val lastModelLoadMs = AtomicReference<Long?>(null)
+    private val loadGeneration = AtomicInteger(0)
+    private val loadExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "metal-model-loader").apply { isDaemon = true }
+    }
+
+    private val progressFlow = MutableStateFlow(
+        when {
+            initialTritonMetal != null -> ModelLoadProgress(
+                state = "ready",
+                stage = "done",
+                message = "Model `${initialTritonMetal.modelName}` ready.",
+                percent = 100,
+                modelName = initialTritonMetal.modelName,
+                totalBytes = initialTritonMetal.totalWeightBytes.takeIf { it > 0L },
+                bytesLoaded = initialTritonMetal.totalWeightBytes.takeIf { it > 0L },
+            )
+            else -> ModelLoadProgress(state = "idle")
+        },
+    )
+
+    init {
+        if (startMetalAsync) {
+            requestMetalLoad(
+                modelName = config.snapshot().modelName.takeIf { it.isNotBlank() },
+                modelRepositoryPath = config.snapshot().modelRepositoryPath,
+                reason = "startup",
+            )
+        }
+    }
 
     fun backendMode(): String {
         val snap = config.snapshot()
         return resolveBackend(snap).label(snap.modelName)
     }
 
+    fun modelLoadProgress(): ModelLoadProgress = progressFlow.value
+
+    /**
+     * Emits the current snapshot, then subsequent updates until a non-loading state.
+     */
+    fun streamModelLoad(): Flow<ModelLoadProgress> =
+        progressFlow.transformWhile { progress ->
+            emit(progress)
+            progress.state == "loading"
+        }
+
+    fun cancelMetalLoad(): ModelLoadProgress {
+        val previous = progressFlow.value
+        if (previous.state != "loading") {
+            return previous
+        }
+        loadGeneration.incrementAndGet()
+        val cancelled = previous.copy(
+            state = "cancelled",
+            message = "Load cancelled.",
+            error = "Native Triton unload finishes after the in-flight call returns.",
+            etaMs = null,
+            stages = previous.stages.map { stage ->
+                when (stage.state) {
+                    "active" -> stage.copy(state = "failed")
+                    "pending" -> stage.copy(state = "skipped")
+                    else -> stage
+                }
+            },
+        )
+        publish(cancelled)
+        return cancelled
+    }
+
     fun health(): ServerHealthResponse {
         val snap = config.snapshot()
-        val status = tritonMetal?.status()
+        val metal = tritonMetal.get()
+        val status = metal?.status()
+        val load = progressFlow.value
         val available = config.availableModels()
         return ServerHealthResponse(
             mode = backendMode(),
             tritonApiVersion = status?.apiVersion,
             serverReady = status?.serverReady ?: true,
-            modelName = status?.modelName ?: snap.modelName.takeIf { tritonMetal != null },
-            modelReady = status?.modelReady,
+            modelName = status?.modelName ?: snap.modelName.takeIf { metal != null || load.state == "loading" },
+            modelReady = status?.modelReady ?: (load.state == "ready" && metal != null),
             availableModels = available,
-            selectedModel = snap.modelName,
+            selectedModel = snap.modelName.takeIf { it.isNotBlank() } ?: metal?.modelName,
             modelRepositoryPath = config.modelRoot().toString(),
             preferredBackend = snap.preferredBackend.wireName(),
             hasOpenAiKey = !snap.openAiApiKey.isNullOrBlank(),
@@ -63,6 +140,8 @@ class ChatService(
                 hasGroq = !snap.groqApiKey.isNullOrBlank(),
                 isAppleSilicon = config.isAppleSilicon(),
             ),
+            modelLoad = load,
+            lastModelLoadMs = lastModelLoadMs.get() ?: load.lastLoadMs,
         )
     }
 
@@ -71,14 +150,19 @@ class ChatService(
         val snap = config.apply(request)
         val pathChanged = snap.modelRepositoryPath != previous.modelRepositoryPath
         val modelChanged = snap.modelName != previous.modelName
+        val backendChanged = snap.preferredBackend != previous.preferredBackend
         var message: String? = null
-        if (pathChanged || modelChanged || request.preferredBackend != null) {
-            message = reloadTritonIfNeeded(snap.modelName, snap.modelRepositoryPath)
+        if (pathChanged || modelChanged || backendChanged) {
+            message = requestMetalLoad(
+                modelName = snap.modelName.takeIf { it.isNotBlank() },
+                modelRepositoryPath = snap.modelRepositoryPath,
+                reason = "settings",
+            )
         }
         return RuntimeSettingsResponse(
             mode = backendMode(),
             preferredBackend = snap.preferredBackend.wireName(),
-            selectedModel = snap.modelName,
+            selectedModel = snap.modelName.takeIf { it.isNotBlank() },
             modelRepositoryPath = config.modelRoot().toString(),
             availableModels = config.availableModels(),
             hasOpenAiKey = !snap.openAiApiKey.isNullOrBlank(),
@@ -125,6 +209,19 @@ class ChatService(
         require(trimmed.isNotBlank()) { "Message must not be blank." }
 
         val snap = config.snapshot()
+        val load = progressFlow.value
+        if (load.state == "loading" && wantsMetal(snap)) {
+            emit(
+                StreamEvent(
+                    type = "error",
+                    message = load.message ?: "Local model is still loading…",
+                    hint = "Watch load progress, then send again.",
+                    mode = "loading",
+                ),
+            )
+            return@flow
+        }
+
         val backend = resolveBackend(snap)
         emit(StreamEvent(type = "status", mode = backend.label(snap.modelName)))
 
@@ -133,8 +230,10 @@ class ChatService(
         try {
             when (backend) {
                 Backend.Metal -> {
+                    val metal = tritonMetal.get()
+                        ?: error("Metal backend selected but no model is loaded.")
                     val chatMl = synchronized(history) { buildChatMlPrompt(history, trimmed) }
-                    val result = tritonMetal!!.generateWithMetrics(chatMl, includeMetrics = true)
+                    val result = metal.generateWithMetrics(chatMl, includeMetrics = true)
                     currentCoroutineContext().ensureActive()
                     val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
                     config.lastMetrics = metrics
@@ -241,8 +340,12 @@ class ChatService(
         append("<|im_start|>assistant\n")
     }
 
+    private fun wantsMetal(snap: RuntimeConfig.State): Boolean =
+        snap.preferredBackend == PreferredBackend.Auto ||
+            snap.preferredBackend == PreferredBackend.TritonMetal
+
     private fun resolveBackend(snap: RuntimeConfig.State): Backend {
-        fun metalOk() = tritonMetal != null
+        fun metalOk() = tritonMetal.get() != null
         fun openAiOk() = !snap.openAiApiKey.isNullOrBlank()
         fun groqOk() = !snap.groqApiKey.isNullOrBlank()
 
@@ -260,38 +363,152 @@ class ChatService(
         }
     }
 
-    private fun reloadTritonIfNeeded(modelName: String, modelRepositoryPath: String?): String? {
-        val wantMetal = config.snapshot().preferredBackend.let {
-            it == PreferredBackend.Auto || it == PreferredBackend.TritonMetal
-        }
-        if (!wantMetal) {
-            tritonMetal?.close()
-            tritonMetal = null
+    private fun publish(progress: ModelLoadProgress) {
+        progressFlow.value = progress
+    }
+
+    private fun requestMetalLoad(
+        modelName: String?,
+        modelRepositoryPath: String?,
+        reason: String,
+    ): String {
+        val snap = config.snapshot()
+        if (!wantsMetal(snap)) {
+            loadGeneration.incrementAndGet()
+            tritonMetal.getAndSet(null)?.close()
+            publish(
+                ModelLoadProgress(
+                    state = "skipped",
+                    stage = "done",
+                    message = "Cloud/echo backend selected; local Metal unloaded.",
+                    percent = 100,
+                ),
+            )
             return "Cloud/echo backend selected; local Metal unloaded."
         }
+
         val repo = java.nio.file.Path.of(modelRepositoryPath ?: config.modelRoot().toString())
             .toAbsolutePath().normalize().toString()
-        val already = tritonMetal?.modelName == modelName && tritonMetal?.repositoryPath == repo
-        if (already) {
-            return "Using local model `$modelName` from $repo."
+        val targetName = modelName?.takeIf { it.isNotBlank() }
+        val current = tritonMetal.get()
+        if (
+            current != null &&
+            (targetName == null || current.modelName == targetName) &&
+            current.repositoryPath == repo &&
+            progressFlow.value.state == "ready"
+        ) {
+            return "Using local model `${current.modelName}` from $repo."
         }
-        tritonMetal?.close()
-        tritonMetal = TritonMetalService.tryCreateFromEnvironment(
-            explicitModelRepo = repo,
-            modelName = modelName,
+
+        val generation = loadGeneration.incrementAndGet()
+        val displayName = targetName ?: current?.modelName ?: "model"
+        val builder = ModelLoadProgressBuilder(targetName ?: displayName)
+        publish(
+            builder.applyUpdate(
+                TritonLoadUpdate(
+                    stage = "resolve",
+                    message = "Starting load of `$displayName`…",
+                    percent = 1,
+                ),
+            ),
         )
-        return if (tritonMetal != null) {
-            "Loaded local Metal model `$modelName` from $repo."
-        } else {
-            "Could not load Metal model `$modelName` from $repo. " +
-                "Point Settings → Model repository at a Triton model repo " +
-                "(dirs with config.pbtxt)."
+
+        loadExecutor.execute {
+            if (generation != loadGeneration.get()) return@execute
+            val previous = tritonMetal.getAndSet(null)
+            previous?.close()
+            val created = TritonMetalService.tryCreateFromEnvironment(
+                explicitModelRepo = repo,
+                modelName = targetName,
+                onProgress = TritonLoadProgress { update ->
+                    if (generation != loadGeneration.get()) return@TritonLoadProgress
+                    publish(builder.applyUpdate(update).copy(modelName = targetName ?: builder.snapshot("loading").modelName))
+                },
+            )
+            if (generation != loadGeneration.get()) {
+                created?.close()
+                return@execute
+            }
+            if (created == null) {
+                builder.error = "Point Settings → Model repository at a Triton model repo " +
+                    "(dirs with config.pbtxt)."
+                publish(
+                    builder.snapshot(
+                        state = "failed",
+                        overrideMessage = "Could not load Metal model from $repo.",
+                        lastLoadMs = builder.elapsedMs(),
+                    ),
+                )
+                return@execute
+            }
+
+            // Warmup before advertising ready so first user Send is not a cold hitch.
+            publish(
+                builder.applyUpdate(
+                    TritonLoadUpdate(
+                        stage = "warmup",
+                        message = "Warming up `${created.modelName}`…",
+                        percent = 95,
+                        totalBytes = created.totalWeightBytes.takeIf { it > 0L },
+                        bytesLoaded = created.totalWeightBytes.takeIf { it > 0L },
+                    ),
+                ).copy(modelName = created.modelName),
+            )
+            try {
+                runBlocking {
+                    created.generateWithMetrics(
+                        promptOrChatMl = "<|im_start|>user\nping<|im_end|>\n<|im_start|>assistant\n",
+                        maxTokens = 1,
+                        temperature = 0.0f,
+                        includeMetrics = false,
+                    )
+                }
+            } catch (t: Throwable) {
+                created.close()
+                if (generation != loadGeneration.get()) return@execute
+                builder.error = t.message ?: "Warmup inference failed."
+                publish(
+                    builder.snapshot(
+                        state = "failed",
+                        overrideMessage = "Model loaded but warmup failed.",
+                        lastLoadMs = builder.elapsedMs(),
+                    ).copy(modelName = created.modelName),
+                )
+                return@execute
+            }
+
+            if (generation != loadGeneration.get()) {
+                created.close()
+                return@execute
+            }
+            tritonMetal.set(created)
+            val elapsed = builder.elapsedMs()
+            lastModelLoadMs.set(elapsed)
+            publish(
+                builder.snapshot(
+                    state = "ready",
+                    overrideMessage = "Model `${created.modelName}` ready.",
+                    lastLoadMs = elapsed,
+                ).copy(
+                    modelName = created.modelName,
+                    totalBytes = created.totalWeightBytes.takeIf { it > 0L },
+                    bytesLoaded = created.totalWeightBytes.takeIf { it > 0L },
+                    percent = 100,
+                ),
+            )
+        }
+
+        return when (reason) {
+            "settings" -> "Loading local Metal model `$displayName`…"
+            else -> "Loading local Metal model…"
         }
     }
 
     override fun close() {
+        loadGeneration.incrementAndGet()
         sessions.keys.forEach { stopGeneration(it) }
-        tritonMetal?.close()
+        loadExecutor.shutdownNow()
+        tritonMetal.getAndSet(null)?.close()
         cloud.close()
     }
 

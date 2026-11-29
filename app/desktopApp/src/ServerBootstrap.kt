@@ -12,12 +12,12 @@ import kotlin.io.path.exists
 import kotlin.io.path.isRegularFile
 
 /**
- * Ensures the chat server is reachable, spawning `./kotlin run -m server` as a child
- * process when nothing is already listening. Only destroys a process this class started.
+ * Ensures the chat server process is reachable, spawning `./kotlin run -m server` as a child
+ * when nothing is already listening. Model-load waiting is handled by [ModelLoadGate].
  */
 class ServerBootstrap(
     private val baseUrl: String = "http://localhost:8080",
-    private val readyTimeout: Duration = Duration.ofMinutes(2),
+    private val readyTimeout: Duration = Duration.ofMinutes(3),
 ) : AutoCloseable {
 
     private val http = HttpClient.newBuilder()
@@ -67,34 +67,22 @@ class ServerBootstrap(
         Thread(
             {
                 process.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        println("[server] $line")
-                        when {
-                            "Metal" in line || "Triton" in line -> onStatus("Loading Metal model…")
-                            "Application started" in line || "Responding at" in line ->
-                                onStatus("Server is up, waiting for health…")
-                        }
-                    }
+                    lines.forEach { line -> println("[server] $line") }
                 }
             },
             "server-stdout",
         ).apply { isDaemon = true }.start()
 
         val deadline = System.nanoTime() + readyTimeout.toNanos()
-        var lastPulse = 0L
         while (System.nanoTime() < deadline) {
             if (!process.isAlive) {
                 error("Server process exited before becoming ready (exit=${process.exitValue()})")
             }
             if (isHealthy()) {
-                onStatus("Chat server ready.")
+                onStatus("Chat server is up.")
                 return
             }
-            val now = System.currentTimeMillis()
-            if (now - lastPulse > 2000) {
-                onStatus("Waiting for server health…")
-                lastPulse = now
-            }
+            onStatus("Waiting for server health…")
             Thread.sleep(400)
         }
 
@@ -115,7 +103,7 @@ class ServerBootstrap(
 
     private fun isHealthy(): Boolean = try {
         val request = HttpRequest.newBuilder(URI.create("$baseUrl/health"))
-            .timeout(Duration.ofSeconds(1))
+            .timeout(Duration.ofSeconds(2))
             .GET()
             .build()
         http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() in 200..299

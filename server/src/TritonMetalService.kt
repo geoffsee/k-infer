@@ -55,11 +55,15 @@ class TritonMetalService(
     private val modelRepositoryPath: Path,
     private val backendDirectoryPath: Path,
     val modelName: String,
+    private val weightInventory: ModelWeightInventory.Inventory = ModelWeightInventory.Inventory(0L, emptyMap()),
+    private val onProgress: TritonLoadProgress? = null,
 ) : AutoCloseable {
 
     val repositoryPath: String
         get() = modelRepositoryPath.toAbsolutePath().normalize().toString()
 
+    val totalWeightBytes: Long
+        get() = weightInventory.totalBytes
 
     private val logger = LoggerFactory.getLogger(TritonMetalService::class.java)
 
@@ -69,6 +73,25 @@ class TritonMetalService(
 
     val jniLoaderMs: Double
     val tritonServerNewMs: Double
+
+    private fun report(
+        stage: String,
+        message: String,
+        percent: Int,
+        bytesLoaded: Long? = null,
+        etaMs: Long? = null,
+    ) {
+        onProgress?.onProgress(
+            TritonLoadUpdate(
+                stage = stage,
+                message = message,
+                percent = percent.coerceIn(0, 100),
+                totalBytes = weightInventory.totalBytes.takeIf { it > 0L },
+                bytesLoaded = bytesLoaded,
+                etaMs = etaMs,
+            ),
+        )
+    }
 
     // Keep callback function pointers strongly referenced for the lifetime of the server
     private val allocFn = object : TRITONSERVER_ResponseAllocatorAllocFn_t() {
@@ -133,6 +156,7 @@ class TritonMetalService(
     val apiVersion: String
 
     init {
+        report("jni", "Loading native Triton bindings…", 12)
         val tJni0 = System.nanoTime()
         Loader.load(org.bytedeco.tritonserver.global.tritonserver::class.java)
         jniLoaderMs = (System.nanoTime() - tJni0) / 1_000_000.0
@@ -141,6 +165,7 @@ class TritonMetalService(
         val minor = IntPointer(1)
         checkTriton(TRITONSERVER_ApiVersion(major, minor), "TRITONSERVER_ApiVersion")
         apiVersion = "${major.get(0)}.${minor.get(0)}"
+        report("options", "Configuring Triton for `$modelName`…", 22)
 
         val tSrv0 = System.nanoTime()
         val options = TRITONSERVER_ServerOptions()
@@ -162,14 +187,43 @@ class TritonMetalService(
             )
             checkTriton(TRITONSERVER_ServerOptionsSetLogInfo(options, true), "SetLogInfo")
 
+            val sizeLabel = if (weightInventory.totalBytes > 0L) {
+                ModelWeightInventory.formatBytes(weightInventory.totalBytes)
+            } else {
+                null
+            }
+            val loadingMsg = buildString {
+                append("Loading `$modelName` weights into Metal")
+                if (sizeLabel != null) append(" ($sizeLabel)")
+                append("…")
+            }
+            report("server", loadingMsg, 28, bytesLoaded = 0L)
             val srv = TRITONSERVER_Server()
-            checkTriton(TRITONSERVER_ServerNew(srv, options), "TRITONSERVER_ServerNew")
-            server = srv
+            val tracker = ServerLoadTracker(
+                modelName = modelName,
+                inventory = weightInventory,
+                loadingMessage = loadingMsg,
+                onProgress = ::report,
+            )
+            tracker.start()
+            try {
+                checkTriton(TRITONSERVER_ServerNew(srv, options), "TRITONSERVER_ServerNew")
+                server = srv
+            } finally {
+                tracker.stop()
+            }
+            report(
+                "server",
+                loadingMsg,
+                90,
+                bytesLoaded = weightInventory.totalBytes.takeIf { it > 0L },
+            )
         } finally {
             TRITONSERVER_ServerOptionsDelete(options)?.let { TRITONSERVER_ErrorDelete(it) }
         }
         tritonServerNewMs = (System.nanoTime() - tSrv0) / 1_000_000.0
 
+        report("model_ready", "Checking `$modelName` readiness…", 92)
         val alloc = TRITONSERVER_ResponseAllocator()
         checkTriton(
             TRITONSERVER_ResponseAllocatorNew(alloc, allocFn, releaseFn, null),
@@ -185,6 +239,7 @@ class TritonMetalService(
             modelRepositoryPath,
             backendDirectoryPath,
         )
+        report("model_ready", "Model `$modelName` loaded; awaiting warmup…", 93)
     }
 
     fun status(): TritonMetalStatus {
@@ -435,9 +490,21 @@ class TritonMetalService(
             explicitModelRepo: String? = System.getenv("TRITON_MODEL_REPOSITORY"),
             explicitBackendDir: String? = System.getenv("TRITON_BACKEND_DIR"),
             modelName: String? = System.getenv("TRITON_MODEL_NAME"),
+            onProgress: TritonLoadProgress? = null,
         ): TritonMetalService? {
             val logger = LoggerFactory.getLogger(TritonMetalService::class.java)
+            fun report(stage: String, message: String, percent: Int, totalBytes: Long? = null) {
+                onProgress?.onProgress(
+                    TritonLoadUpdate(
+                        stage = stage,
+                        message = message,
+                        percent = percent,
+                        totalBytes = totalBytes,
+                    ),
+                )
+            }
 
+            report("resolve", "Resolving model repository…", 4)
             val repoCandidates = listOfNotNull(
                 explicitModelRepo?.takeIf { it.isNotBlank() }?.let { Path.of(it) },
                 Path.of("models"),
@@ -445,17 +512,40 @@ class TritonMetalService(
                 Path.of(System.getProperty("user.dir"), "models"),
             ).map { it.toAbsolutePath().normalize() }
 
-            val modelRepo = repoCandidates.firstOrNull { Files.isDirectory(it) } ?: return null
+            val modelRepo = repoCandidates.firstOrNull { Files.isDirectory(it) } ?: run {
+                report("resolve", "No model repository found.", 4)
+                return null
+            }
             val resolvedName = modelName?.takeIf { it.isNotBlank() }
                 ?: Files.list(modelRepo).use { stream ->
                     stream.filter {
                         Files.isDirectory(it) && Files.isRegularFile(it.resolve("config.pbtxt"))
                     }.map { it.fileName.toString() }.sorted().findFirst().orElse(null)
                 }
-                ?: return null
+                ?: run {
+                    report("resolve", "No Triton model (config.pbtxt) found in repository.", 6)
+                    return null
+                }
 
-            if (!Files.isDirectory(modelRepo.resolve(resolvedName))) return null
+            if (!Files.isDirectory(modelRepo.resolve(resolvedName))) {
+                report("resolve", "Model directory `$resolvedName` missing.", 6)
+                return null
+            }
 
+            val inventory = ModelWeightInventory.scan(modelRepo, resolvedName)
+            val sizeLabel = inventory.totalBytes.takeIf { it > 0L }?.let(ModelWeightInventory::formatBytes)
+            report(
+                "resolve",
+                buildString {
+                    append("Found `$resolvedName`")
+                    if (sizeLabel != null) append(" ($sizeLabel)")
+                    append("…")
+                },
+                7,
+                totalBytes = inventory.totalBytes.takeIf { it > 0L },
+            )
+
+            report("resolve", "Locating Metal backend for `$resolvedName`…", 8, inventory.totalBytes.takeIf { it > 0L })
             val tritonHome = System.getenv("TRITON_HOME")?.takeIf { it.isNotBlank() }
                 ?: "${System.getProperty("user.home")}/tritonserver"
             val backendCandidates = listOfNotNull(
@@ -466,17 +556,193 @@ class TritonMetalService(
             )
             val backendDir = backendCandidates.firstOrNull {
                 Files.exists(it.resolve("metal/libtriton_metal.so"))
-            } ?: return null
+            } ?: run {
+                report("resolve", "Metal backend (libtriton_metal.so) not found.", 8)
+                return null
+            }
 
             return try {
                 TritonMetalService(
                     modelRepositoryPath = modelRepo,
                     backendDirectoryPath = backendDir,
                     modelName = resolvedName,
+                    weightInventory = inventory,
+                    onProgress = onProgress,
                 )
             } catch (t: Throwable) {
                 logger.warn("Failed starting local Triton Metal service: {}", t.message, t)
+                onProgress?.onProgress(
+                    TritonLoadUpdate(
+                        stage = "failed",
+                        message = t.message ?: "Metal load failed",
+                        percent = 0,
+                        totalBytes = inventory.totalBytes.takeIf { it > 0L },
+                    ),
+                )
                 null
+            }
+        }
+    }
+}
+
+/**
+ * During [TRITONSERVER_ServerNew], tee stdout/stderr for weight-file mentions and
+ * keep a slow residual percent creep so the UI never looks frozen.
+ */
+private class ServerLoadTracker(
+    private val modelName: String,
+    private val inventory: ModelWeightInventory.Inventory,
+    private val loadingMessage: String,
+    private val onProgress: (stage: String, message: String, percent: Int, bytesLoaded: Long?, etaMs: Long?) -> Unit,
+) {
+    private val done = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val matched = ConcurrentHashMap.newKeySet<String>()
+    private val loadedBytes = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lastPercent = java.util.concurrent.atomic.AtomicInteger(28)
+    private val startedAt = System.nanoTime()
+    private var outTee: TeeStream? = null
+    private var errTee: TeeStream? = null
+    private var previousOut: java.io.PrintStream? = null
+    private var previousErr: java.io.PrintStream? = null
+    private var residualThread: Thread? = null
+
+    fun start() {
+        previousOut = System.out
+        previousErr = System.err
+        outTee = TeeStream(previousOut!!) { onLogLine(it) }
+        errTee = TeeStream(previousErr!!) { onLogLine(it) }
+        System.setOut(java.io.PrintStream(outTee, true))
+        System.setErr(java.io.PrintStream(errTee, true))
+
+        residualThread = Thread({
+            while (!done.get()) {
+                try {
+                    Thread.sleep(900)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (done.get()) break
+                // Only creep when logs have not advanced percent recently.
+                val current = lastPercent.get()
+                if (current in 28 until 85) {
+                    val next = (current + 1).coerceAtMost(85)
+                    if (lastPercent.compareAndSet(current, next)) {
+                        publish(next, loadedBytes.get())
+                    }
+                }
+            }
+        }, "triton-load-residual").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun stop() {
+        done.set(true)
+        residualThread?.interrupt()
+        runCatching { residualThread?.join(500) }
+        previousOut?.let { System.setOut(it) }
+        previousErr?.let { System.setErr(it) }
+        outTee?.closeTee()
+        errTee?.closeTee()
+    }
+
+    private fun onLogLine(line: String) {
+        if (line.isBlank()) return
+        val lower = line.lowercase()
+        var advanced = false
+        for ((name, size) in inventory.files) {
+            if (name in matched) continue
+            if (line.contains(name) || lower.contains(name.lowercase())) {
+                matched.add(name)
+                val loaded = loadedBytes.addAndGet(size)
+                advanced = true
+                val pct = percentForBytes(loaded)
+                lastPercent.updateAndGet { maxOf(it, pct) }
+                publish(lastPercent.get(), loaded, detail = name)
+            }
+        }
+        if (!advanced) {
+            when {
+                "tokenizer" in lower -> bumpTo(45, "tokenizer")
+                "backend" in lower && "metal" in lower -> bumpTo(40, "Metal backend")
+                "successfully loaded" in lower || "model load" in lower -> bumpTo(80, null)
+                modelName.lowercase() in lower && ("load" in lower || "model" in lower) -> bumpTo(50, null)
+            }
+        }
+    }
+
+    private fun bumpTo(target: Int, detail: String?) {
+        val next = lastPercent.updateAndGet { maxOf(it, target.coerceAtMost(88)) }
+        publish(next, loadedBytes.get(), detail)
+    }
+
+    private fun percentForBytes(loaded: Long): Int {
+        val total = inventory.totalBytes
+        if (total <= 0L) return lastPercent.get()
+        val fraction = (loaded.toDouble() / total.toDouble()).coerceIn(0.0, 1.0)
+        return (28 + (fraction * 60.0)).toInt().coerceIn(28, 88)
+    }
+
+    private fun publish(percent: Int, loaded: Long, detail: String? = null) {
+        val total = inventory.totalBytes.takeIf { it > 0L }
+        val eta = if (total != null && loaded > 0L && loaded < total) {
+            val elapsedMs = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(1L)
+            val rate = loaded.toDouble() / elapsedMs
+            if (rate > 0.0) ((total - loaded) / rate).toLong() else null
+        } else {
+            null
+        }
+        val msg = buildString {
+            append(loadingMessage)
+            if (detail != null) append("\n").append(detail)
+            if (total != null) {
+                append("\n")
+                append(ModelWeightInventory.formatBytes(loaded))
+                append(" / ")
+                append(ModelWeightInventory.formatBytes(total))
+            }
+        }
+        onProgress("server", msg, percent, loaded.takeIf { total != null }, eta)
+    }
+
+    private class TeeStream(
+        private val downstream: java.io.PrintStream,
+        private val onLine: (String) -> Unit,
+    ) : java.io.OutputStream() {
+        private val buffer = StringBuilder()
+
+        override fun write(b: Int) {
+            downstream.write(b)
+            handle(b.toChar())
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            downstream.write(b, off, len)
+            for (i in off until off + len) {
+                handle((b[i].toInt() and 0xFF).toChar())
+            }
+        }
+
+        private fun handle(ch: Char) {
+            if (ch == '\n') {
+                val line = buffer.toString()
+                buffer.setLength(0)
+                onLine(line)
+            } else if (ch != '\r') {
+                buffer.append(ch)
+                if (buffer.length > 8_000) {
+                    val line = buffer.toString()
+                    buffer.setLength(0)
+                    onLine(line)
+                }
+            }
+        }
+
+        fun closeTee() {
+            if (buffer.isNotEmpty()) {
+                onLine(buffer.toString())
+                buffer.setLength(0)
             }
         }
     }
