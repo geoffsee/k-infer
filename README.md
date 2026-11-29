@@ -21,12 +21,14 @@ Build the whole project with `./kotlin build`.
 Use the run configurations provided by the run widget in your IDE's toolbar. You can also run each module from the
 command line:
 
-- Desktop app: `./kotlin run -m desktopApp`
-- Web app: `./kotlin run -m webApp`
-- Server: `./kotlin run -m server`
+- Desktop app: `./kotlin run -m desktopApp` (boots the chat server as a child process if nothing is already on port 8080)
+- Web app: `./kotlin run -m webApp` (start the server first — see below)
+- Server alone: `./kotlin run -m server`
 
-The desktop and web apps are chat clients. Start the server first, then an app, and type a message. Set
-`OPENAI_API_KEY` before starting the server to get real model replies; without it the server echoes what you sent.
+The desktop and web apps are chat clients. The desktop app starts `./kotlin run -m server` for you when
+`http://localhost:8080/health` is unreachable, and stops that child when you quit. The web app still expects you to
+start the server yourself. Set `OPENAI_API_KEY` (or put it in `.env.secrets`) to get real model replies; without it the
+server echoes what you sent when Triton Metal is unavailable.
 
 ### Testing
 
