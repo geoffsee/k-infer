@@ -3,25 +3,83 @@ package org.gsio.kkt
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
 import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.readLine
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.Json
 
 class ChatClient(
-    private val baseUrl: String = "http://localhost:8080",
+    baseUrl: String = "http://localhost:8080",
     private val http: HttpClient = HttpClient {
         install(ContentNegotiation) {
-            json()
+            json(Json {
+                ignoreUnknownKeys = true
+                encodeDefaults = true
+            })
         }
     },
 ) {
-    suspend fun send(sessionId: String, message: String): String {
+    var baseUrl: String = baseUrl
+        private set
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    fun updateBaseUrl(url: String) {
+        baseUrl = url.trim().trimEnd('/')
+    }
+
+    suspend fun health(): ServerHealthResponse =
+        http.get("$baseUrl/health").body()
+
+    suspend fun applySettings(request: RuntimeSettingsRequest): RuntimeSettingsResponse =
+        http.post("$baseUrl/settings") {
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }.body()
+
+    suspend fun clearSession(sessionId: String): SessionClearResponse =
+        http.delete("$baseUrl/sessions/$sessionId").body()
+
+    suspend fun stop(sessionId: String) {
+        http.post("$baseUrl/sessions/$sessionId/stop")
+    }
+
+    suspend fun send(sessionId: String, message: String): ChatResponse {
         val response = http.post("$baseUrl/chat") {
             contentType(ContentType.Application.Json)
             setBody(ChatRequest(sessionId, message))
         }
-        return response.body<ChatResponse>().reply
+        return response.body()
+    }
+
+    fun stream(sessionId: String, message: String): Flow<StreamEvent> = flow {
+        try {
+            http.preparePost("$baseUrl/chat/stream") {
+                contentType(ContentType.Application.Json)
+                setBody(ChatRequest(sessionId, message))
+            }.execute { response ->
+                val channel = response.bodyAsChannel()
+                while (!channel.isClosedForRead) {
+                    val line = channel.readLine() ?: break
+                    if (line.isBlank()) continue
+                    emit(json.decodeFromString(StreamEvent.serializer(), line))
+                }
+            }
+        } catch (error: Exception) {
+            val (messageText, hint) = ConnectionHints.forThrowable(error, baseUrl)
+            emit(StreamEvent(type = "error", message = messageText, hint = hint))
+        }
     }
 }

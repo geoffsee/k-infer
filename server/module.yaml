@@ -11,9 +11,11 @@ dependencies:
   - $ktor.server.netty
   - $ktor.server.cors
   - $ktor.server.contentNegotiation
+  - $ktor.client.core
+  - $ktor.client.cio
+  - $ktor.client.contentNegotiation
   - $ktor.serialization.kotlinx.json
   - $libs.logback.classic
-  - $libs.koog.agents
   - $libs.javacpp
   - org.bytedeco:javacpp:1.5.15-SNAPSHOT:macosx-arm64
   - $libs.tritonserver

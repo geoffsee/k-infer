@@ -8,15 +8,7 @@ enum class ChatRole { User, Assistant }
 data class ChatMessage(
     val role: ChatRole,
     val text: String,
-)
-
-@Serializable
-data class ChatRequest(
-    val sessionId: String,
-    val message: String,
-)
-
-@Serializable
-data class ChatResponse(
-    val reply: String,
+    val streaming: Boolean = false,
+    val metrics: GenerationMetrics? = null,
+    val errorHint: String? = null,
 )

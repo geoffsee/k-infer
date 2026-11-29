@@ -27,8 +27,12 @@ class ServerBootstrap(
     private var child: Process? = null
     private var owned = false
 
-    fun ensureRunning() {
-        if (isHealthy()) return
+    fun ensureRunning(onStatus: (String) -> Unit = {}) {
+        onStatus("Checking $baseUrl/health…")
+        if (isHealthy()) {
+            onStatus("Chat server already running.")
+            return
+        }
 
         val root = findProjectRoot()
             ?: error(
@@ -38,6 +42,7 @@ class ServerBootstrap(
         val wrapper = if (isWindows()) root.resolve("kotlin.bat") else root.resolve("kotlin")
         require(wrapper.exists()) { "Missing Kotlin Toolchain wrapper at $wrapper" }
 
+        onStatus("Starting local chat server…")
         val command = buildList {
             if (isWindows()) {
                 add("cmd.exe")
@@ -62,18 +67,34 @@ class ServerBootstrap(
         Thread(
             {
                 process.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { println("[server] $it") }
+                    lines.forEach { line ->
+                        println("[server] $line")
+                        when {
+                            "Metal" in line || "Triton" in line -> onStatus("Loading Metal model…")
+                            "Application started" in line || "Responding at" in line ->
+                                onStatus("Server is up, waiting for health…")
+                        }
+                    }
                 }
             },
             "server-stdout",
         ).apply { isDaemon = true }.start()
 
         val deadline = System.nanoTime() + readyTimeout.toNanos()
+        var lastPulse = 0L
         while (System.nanoTime() < deadline) {
             if (!process.isAlive) {
                 error("Server process exited before becoming ready (exit=${process.exitValue()})")
             }
-            if (isHealthy()) return
+            if (isHealthy()) {
+                onStatus("Chat server ready.")
+                return
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastPulse > 2000) {
+                onStatus("Waiting for server health…")
+                lastPulse = now
+            }
             Thread.sleep(400)
         }
 
@@ -106,12 +127,16 @@ class ServerBootstrap(
         internal fun findProjectRoot(
             start: Path = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize(),
         ): Path? {
-            var current: Path? = start
-            while (current != null) {
-                val hasProject = current.resolve("project.yaml").isRegularFile()
-                val hasWrapper = current.resolve("kotlin").exists() || current.resolve("kotlin.bat").exists()
-                if (hasProject && hasWrapper) return current
-                current = current.parent
+            val envHome = System.getenv("K_INFER_HOME")?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+            val seeds = listOfNotNull(envHome, start)
+            for (seed in seeds) {
+                var current: Path? = seed.toAbsolutePath().normalize()
+                while (current != null) {
+                    val hasProject = current.resolve("project.yaml").isRegularFile()
+                    val hasWrapper = current.resolve("kotlin").exists() || current.resolve("kotlin.bat").exists()
+                    if (hasProject && hasWrapper) return current
+                    current = current.parent
+                }
             }
             return null
         }

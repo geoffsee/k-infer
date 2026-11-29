@@ -1,40 +1,109 @@
-This is a Kotlin Multiplatform project targeting Desktop (JVM), Web, Server, built with
-the [Kotlin Toolchain](https://kotlin-toolchain.org/dev/).
+# k-infer
 
-- [/app/desktopApp](./app/desktopApp) contains the desktop (JVM) application.
-- [/app/shared](./app/shared) holds the code shared across your applications — Compose UI, business logic, and
-  platform-specific implementations. [src](./app/shared/src) is for common code; the sibling `src@<platform>` folders
-  (for example `src@android`) hold code compiled only for the platform named in the folder.
-- [/app/webApp](./app/webApp) contains the web application, compiled to WebAssembly with Kotlin/Wasm.
-- [/core](./core) holds the code shared across the project, including the greeting helper the apps and the server both
-  use.
-- [/server](./server) contains the Ktor chat server. It runs local models in-process via NVIDIA Triton Inference Server's C API (`JavaCPP` JNI bindings) + our custom Metal GPU backend (`libtriton_metal.so`) when `./models` is present, falls back to a Koog OpenAI agent when `OPENAI_API_KEY` is set, and echoes otherwise.
-- [/vendor/triton-metal-backend](./vendor/triton-metal-backend) implements the custom Triton Backend C API (`TRITONBACKEND_*`) directly against Apple Metal (`MTLDevice`, MSL compute kernels for BF16 matvec, RMSNorm, RoPE, GQA causal attention, and SwiGLU) and loads HuggingFace `safetensors` models onto Apple Silicon unified memory.
-- [/models/smollm2](./models/smollm2) is the local Triton model repository (`backend: "metal"`), configured for `HuggingFaceTB/SmolLM2-135M-Instruct`.
+Kotlin Multiplatform chat demo with **local Apple Silicon inference** via a custom NVIDIA Triton Metal
+backend, plus OpenAI/Groq cloud fallbacks and a plain echo mode.
 
-The `kotlin` (macOS/Linux) and `kotlin.bat` (Windows) scripts in the project root are self-bootstrapping wrappers for
-the Kotlin Toolchain: they download the pinned toolchain version on first use, so no separate installation is required.
-Build the whole project with `./kotlin build`.
+Targets: Desktop (JVM), Web (Kotlin/Wasm), and a Ktor server.
 
-### Running
+## First 5 minutes
 
-Use the run configurations provided by the run widget in your IDE's toolbar. You can also run each module from the
-command line:
+**Apple Silicon (local Metal)** — models live outside this repo:
 
-- Desktop app: `./kotlin run -m desktopApp` (boots the chat server as a child process if nothing is already on port 8080)
-- Web app: `./kotlin run -m webApp` (start the server first — see below)
-- Server alone: `./kotlin run -m server`
+```bash
+export TRITON_MODEL_REPOSITORY=/path/to/your/triton-model-repo
+export TRITON_MODEL_NAME=qwen3-1.7b   # subdir under that repo
+./kotlin run -m desktopApp            # boots the server as a child process, then opens chat
+```
 
-The desktop and web apps are chat clients. The desktop app starts `./kotlin run -m server` for you when
-`http://localhost:8080/health` is unreachable, and stops that child when you quit. The web app still expects you to
-start the server yourself. Set `OPENAI_API_KEY` (or put it in `.env.secrets`) to get real model replies; without it the
-server echoes what you sent when Triton Metal is unavailable.
+What you should see:
 
-### Testing
+| Mode | When | What replies look like |
+|------|------|------------------------|
+| `triton-metal (<name>)` | Metal backend + Triton repo configured | On-device model answers + tok/s HUD |
+| `openai` / `groq` | API key set, Metal unavailable or preferred | Cloud model answers |
+| `echo` | Nothing configured | `(echo) You said: …` |
 
-Run the project's tests with `./kotlin test`, or `./kotlin test -m <module>` for a single module.
+Confirm health anytime:
 
----
+```bash
+curl -s http://localhost:8080/health | python3 -m json.tool
+```
 
-Learn more
-about [Kotlin Multiplatform](https://www.jetbrains.com/help/kotlin-multiplatform-dev/get-started.html), [Kotlin Toolchain](https://kotlin-toolchain.org/dev/), [Compose Multiplatform](https://kotlinlang.org/compose-multiplatform/), [Kotlin/Wasm](https://kotl.in/wasm/), [Ktor](https://ktor.io/).
+**Web client**
+
+```bash
+./scripts/dev-web.sh               # starts server (if needed) then the Wasm app
+```
+
+**Server only**
+
+```bash
+./kotlin run -m server
+```
+
+### Requirements
+
+- Apple Silicon + `~/tritonserver/backends/metal/libtriton_metal.so` for local Metal
+- Optional: `OPENAI_API_KEY` / `GROQ_API_KEY` (env or `.env.secrets`) for cloud replies
+- MLX safetensors models (e.g. from LM Studio) for on-device chat — not GGUF
+
+### Pointing at models
+
+Set a Triton model repository (parent of model dirs with `config.pbtxt`):
+
+```bash
+export TRITON_MODEL_REPOSITORY=/path/to/your/model-repo
+export TRITON_MODEL_NAME=qwen3-1.7b
+```
+
+Or set **Model repository path** / **Model name** in the app Settings dialog (reloads Metal in-process).
+
+### If something fails
+
+| Symptom | Likely fix |
+|---------|------------|
+| “Couldn't reach the chat server” | Run desktop app (auto-boots server) or `./kotlin run -m server` |
+| Echo replies only | Configure a Triton repo + Metal `.so`, or set an API key in **Settings** |
+| Slow first message | Normal — Metal model load / first Triton init can take a bit |
+| Wrong process on :8080 | Stop the other listener; k-infer expects its own server |
+
+## Product features
+
+- **Status strip** — live backend mode, key presence, setup hints from `/health`
+- **Streaming replies** — NDJSON `/chat/stream` with progressive tokens in the UI
+- **Stop / New chat** — cancel in-flight generation; clear session memory
+- **Perf HUD** — TTFT, tok/s, generated token count (Metal metrics)
+- **Model switcher** — pick among models in the configured repository
+- **Settings** — server URL, model repository path, preferred backend, API keys
+- **Desktop bootstrap** — startup progress UI; spawns `./kotlin run -m server` if needed
+- **Packaging** — `./scripts/package-desktop.sh` → `build/dist/desktop/k-infer`
+
+## Layout
+
+- [`app/desktopApp`](./app/desktopApp) — desktop chat client (bootstraps server)
+- [`app/shared`](./app/shared) — Compose UI + HTTP client shared by desktop/web
+- [`app/webApp`](./app/webApp) — Kotlin/Wasm chat client
+- [`core`](./core) — shared API models and connection hints
+- [`server`](./server) — Ktor chat server (Triton Metal → OpenAI → Groq → echo)
+- [`vendor/triton-metal-backend`](./vendor/triton-metal-backend) — Metal Triton backend (`libtriton_metal.so`)
+- [`scripts/`](./scripts) — web dev bootstrap, desktop packaging
+
+The `kotlin` / `kotlin.bat` wrappers self-bootstrap the [Kotlin Toolchain](https://kotlin-toolchain.org/dev/). Build with `./kotlin build`.
+
+## Testing
+
+```bash
+./kotlin test
+# or
+./kotlin test -m server
+```
+
+Metal integration tests run only when `TRITON_MODEL_REPOSITORY` points at a ready model repo.
+
+## Learn more
+
+[Kotlin Multiplatform](https://www.jetbrains.com/help/kotlin-multiplatform-dev/get-started.html) ·
+[Kotlin Toolchain](https://kotlin-toolchain.org/dev/) ·
+[Compose Multiplatform](https://kotlinlang.org/compose-multiplatform/) ·
+[Kotlin/Wasm](https://kotl.in/wasm/) ·
+[Ktor](https://ktor.io/)

@@ -54,8 +54,12 @@ data class TritonGenerationResult(
 class TritonMetalService(
     private val modelRepositoryPath: Path,
     private val backendDirectoryPath: Path,
-    val modelName: String = "smollm2",
+    val modelName: String,
 ) : AutoCloseable {
+
+    val repositoryPath: String
+        get() = modelRepositoryPath.toAbsolutePath().normalize().toString()
+
 
     private val logger = LoggerFactory.getLogger(TritonMetalService::class.java)
 
@@ -430,7 +434,7 @@ class TritonMetalService(
         fun tryCreateFromEnvironment(
             explicitModelRepo: String? = System.getenv("TRITON_MODEL_REPOSITORY"),
             explicitBackendDir: String? = System.getenv("TRITON_BACKEND_DIR"),
-            modelName: String = System.getenv("TRITON_MODEL_NAME") ?: "smollm2",
+            modelName: String? = System.getenv("TRITON_MODEL_NAME"),
         ): TritonMetalService? {
             val logger = LoggerFactory.getLogger(TritonMetalService::class.java)
 
@@ -439,10 +443,18 @@ class TritonMetalService(
                 Path.of("models"),
                 Path.of("../models"),
                 Path.of(System.getProperty("user.dir"), "models"),
-            )
-            val modelRepo = repoCandidates.firstOrNull {
-                Files.isDirectory(it.resolve(modelName))
-            } ?: return null
+            ).map { it.toAbsolutePath().normalize() }
+
+            val modelRepo = repoCandidates.firstOrNull { Files.isDirectory(it) } ?: return null
+            val resolvedName = modelName?.takeIf { it.isNotBlank() }
+                ?: Files.list(modelRepo).use { stream ->
+                    stream.filter {
+                        Files.isDirectory(it) && Files.isRegularFile(it.resolve("config.pbtxt"))
+                    }.map { it.fileName.toString() }.sorted().findFirst().orElse(null)
+                }
+                ?: return null
+
+            if (!Files.isDirectory(modelRepo.resolve(resolvedName))) return null
 
             val tritonHome = System.getenv("TRITON_HOME")?.takeIf { it.isNotBlank() }
                 ?: "${System.getProperty("user.home")}/tritonserver"
@@ -460,7 +472,7 @@ class TritonMetalService(
                 TritonMetalService(
                     modelRepositoryPath = modelRepo,
                     backendDirectoryPath = backendDir,
-                    modelName = modelName,
+                    modelName = resolvedName,
                 )
             } catch (t: Throwable) {
                 logger.warn("Failed starting local Triton Metal service: {}", t.message, t)

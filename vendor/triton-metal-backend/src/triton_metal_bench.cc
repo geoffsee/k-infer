@@ -220,9 +220,12 @@ std::string BuildSyntheticPrompt(int approx_words) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string model_name = "smollm2";
+  std::string model_name = "model";
   std::string model_dir;
-  std::string repo_dir = "/Users/meta-g/workspace/demo/models";
+  std::string repo_dir =
+      (std::getenv("TRITON_MODEL_REPOSITORY") != nullptr)
+          ? std::string(std::getenv("TRITON_MODEL_REPOSITORY"))
+          : std::string("./models");
   std::string backend_dir =
       std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/tritonserver/backends";
   int runs = 3;

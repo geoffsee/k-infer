@@ -1,0 +1,33 @@
+package org.gsio.kkt.server
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.gsio.kkt.GenerationMetrics
+
+object MetricsParser {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun fromMetalJson(raw: String?, jniRoundTripMs: Double?): GenerationMetrics {
+        if (raw.isNullOrBlank()) {
+            return GenerationMetrics(jniRoundTripMs = jniRoundTripMs, rawJson = raw)
+        }
+        return try {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            GenerationMetrics(
+                promptTokens = obj["prompt_tokens"]?.jsonPrimitive?.intOrNull,
+                generatedTokens = obj["generated_tokens"]?.jsonPrimitive?.intOrNull,
+                ttftMs = obj["ttft_ms"]?.jsonPrimitive?.doubleOrNull,
+                totalMs = obj["total_ms"]?.jsonPrimitive?.doubleOrNull,
+                outputTokensPerSec = obj["output_tokens_per_sec"]?.jsonPrimitive?.doubleOrNull,
+                inputTokensPerSec = obj["input_tokens_per_sec"]?.jsonPrimitive?.doubleOrNull,
+                jniRoundTripMs = jniRoundTripMs,
+                rawJson = raw,
+            )
+        } catch (_: Exception) {
+            GenerationMetrics(jniRoundTripMs = jniRoundTripMs, rawJson = raw)
+        }
+    }
+}

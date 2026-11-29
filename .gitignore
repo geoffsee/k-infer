@@ -10,7 +10,7 @@ captures
 **/xcshareddata/WorkspaceSettings.xcsettings
 xcuserdata
 .env.secrets
-models/*/*/model.safetensors
+models/
 vendor/triton-metal-backend/build/
 /vendor/javacpp-presets/
 .idea/
