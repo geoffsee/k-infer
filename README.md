@@ -41,6 +41,38 @@ curl -s http://localhost:8080/health | python3 -m json.tool
 ./kotlin run -m server
 ```
 
+### OpenAI-compatible API (`/v1`)
+
+Base URL: `http://localhost:8080/v1` (no auth). Supported:
+
+| Endpoint | Notes |
+|----------|--------|
+| `GET /v1/models` | Local Triton models + capability (`chat` / `embed` / `image`) |
+| `POST /v1/chat/completions` | JSON or SSE (`stream: true`) |
+| `POST /v1/responses` | Non-stream + SSE; `GET /v1/responses/{id}` for chaining |
+| `POST /v1/embeddings` | Mean-pooled Metal hidden states (needs `EMBEDDING` output or `task=embed`) |
+| `POST /v1/images/generations` | `b64_json` PNG from Metal diffusion (`task=image`) |
+
+Realtime WebSocket is **not** supported.
+
+```bash
+curl -s http://localhost:8080/v1/models | python3 -m json.tool
+
+curl -s http://localhost:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"echo","messages":[{"role":"user","content":"hi"}]}'
+
+curl -s http://localhost:8080/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-1.7b","input":"hello"}'
+
+curl -s http://localhost:8080/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"a red cube","size":"256x256"}'
+```
+
+For embeddings on an existing chat checkpoint, add an `EMBEDDING` FP32 output to `config.pbtxt` (or `parameters { key: "task" value: { string_value: "embed" } }`). Image models need `parameters.task = "image"` and use the FLUX.2-klein Metal diffusion path.
+
 ### Requirements
 
 - Apple Silicon + `~/tritonserver/backends/metal/libtriton_metal.so` for local Metal

@@ -47,6 +47,17 @@ data class TritonGenerationResult(
     val jniRoundTripMs: Double,
 )
 
+data class TritonEmbedResult(
+    val embeddings: List<FloatArray>,
+    val jniRoundTripMs: Double,
+)
+
+data class TritonImageResult(
+    val pngBytes: ByteArray,
+    val metricsJson: String?,
+    val jniRoundTripMs: Double,
+)
+
 /**
  * In-process Triton Inference Server wrapper backed by JavaCPP JNI bindings and the custom
  * `libtriton_metal.so` backend on Apple Silicon.
@@ -268,6 +279,322 @@ class TritonMetalService(
         maxTokens: Int = 96,
         temperature: Float = 0.0f,
     ): String = generateWithMetrics(promptOrChatMl, maxTokens, temperature, includeMetrics = false).reply
+
+    suspend fun embed(texts: List<String>): List<FloatArray> =
+        embedWithMetrics(texts).embeddings
+
+    suspend fun embedWithMetrics(texts: List<String>): TritonEmbedResult = withContext(Dispatchers.IO) {
+        require(texts.isNotEmpty()) { "embed texts must not be empty" }
+        val out = ArrayList<FloatArray>(texts.size)
+        var totalMs = 0.0
+        for (text in texts) {
+            val t0 = System.nanoTime()
+            val request = TRITONSERVER_InferenceRequest()
+            checkTriton(
+                TRITONSERVER_InferenceRequestNew(request, server, modelName, -1L),
+                "InferenceRequestNew(embed)",
+            )
+            checkTriton(
+                TRITONSERVER_InferenceRequestSetReleaseCallback(request, requestReleaseFn, null),
+                "SetReleaseCallback(embed)",
+            )
+
+            val utf8 = text.toByteArray(StandardCharsets.UTF_8)
+            val packed = ByteBuffer.allocate(4 + utf8.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(utf8.size)
+                put(utf8)
+                flip()
+            }
+            val inputPtr = BytePointer(packed.remaining().toLong())
+            inputPtr.asByteBuffer().put(packed)
+            val shape = longArrayOf(1L)
+
+            try {
+                // Use PROMPT so existing chat model configs accept the request; backend
+                // Embed path also accepts INPUT when task=embed declares it.
+                checkTriton(
+                    TRITONSERVER_InferenceRequestAddInput(request, "PROMPT", TRITONSERVER_TYPE_BYTES, shape, 1L),
+                    "AddInput(PROMPT/embed)",
+                )
+                checkTriton(
+                    TRITONSERVER_InferenceRequestAppendInputData(
+                        request,
+                        "PROMPT",
+                        inputPtr,
+                        (4 + utf8.size).toLong(),
+                        TRITONSERVER_MEMORY_CPU,
+                        0L,
+                    ),
+                    "AppendInputData(PROMPT/embed)",
+                )
+                checkTriton(
+                    TRITONSERVER_InferenceRequestAddRequestedOutput(request, "EMBEDDING"),
+                    "AddRequestedOutput(EMBEDDING)",
+                )
+
+                val responseFuture = CompletableFuture<TRITONSERVER_InferenceResponse>()
+                val completeFn = object : TRITONSERVER_InferenceResponseCompleteFn_t() {
+                    override fun call(
+                        response: TRITONSERVER_InferenceResponse?,
+                        flags: Int,
+                        userp: Pointer?,
+                    ) {
+                        if (response != null) {
+                            responseFuture.complete(response)
+                        } else if (!responseFuture.isDone) {
+                            responseFuture.completeExceptionally(
+                                IllegalStateException("Triton embed completed with null response"),
+                            )
+                        }
+                    }
+                }
+                try {
+                    checkTriton(
+                        TRITONSERVER_InferenceRequestSetResponseCallback(
+                            request,
+                            allocator,
+                            null,
+                            completeFn,
+                            null,
+                        ),
+                        "SetResponseCallback(embed)",
+                    )
+                    checkTriton(TRITONSERVER_ServerInferAsync(server, request, null), "ServerInferAsync(embed)")
+                    val response = responseFuture.get(180, TimeUnit.SECONDS)
+                    try {
+                        checkTriton(TRITONSERVER_InferenceResponseError(response), "InferenceResponseError(embed)")
+                        val vec = readFp32Output(response, "EMBEDDING")
+                            ?: error("EMBEDDING output missing from Metal response")
+                        out += vec
+                    } finally {
+                        TRITONSERVER_InferenceResponseDelete(response)?.let { TRITONSERVER_ErrorDelete(it) }
+                        completeFn.close()
+                    }
+                } finally {
+                    // request released by callback
+                }
+            } finally {
+                inputPtr.deallocate()
+            }
+            totalMs += (System.nanoTime() - t0) / 1_000_000.0
+        }
+        TritonEmbedResult(embeddings = out, jniRoundTripMs = totalMs)
+    }
+
+    suspend fun generateImage(
+        prompt: String,
+        width: Int = 512,
+        height: Int = 512,
+        steps: Int = 4,
+        seed: Long = 0L,
+    ): ByteArray = generateImageWithMetrics(prompt, width, height, steps, seed).pngBytes
+
+    suspend fun generateImageWithMetrics(
+        prompt: String,
+        width: Int = 512,
+        height: Int = 512,
+        steps: Int = 4,
+        seed: Long = 0L,
+    ): TritonImageResult = withContext(Dispatchers.IO) {
+        val t0 = System.nanoTime()
+        val request = TRITONSERVER_InferenceRequest()
+        checkTriton(
+            TRITONSERVER_InferenceRequestNew(request, server, modelName, -1L),
+            "InferenceRequestNew(image)",
+        )
+        checkTriton(
+            TRITONSERVER_InferenceRequestSetReleaseCallback(request, requestReleaseFn, null),
+            "SetReleaseCallback(image)",
+        )
+
+        val utf8 = prompt.toByteArray(StandardCharsets.UTF_8)
+        val packedPrompt = ByteBuffer.allocate(4 + utf8.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(utf8.size)
+            put(utf8)
+            flip()
+        }
+        val promptPtr = BytePointer(packedPrompt.remaining().toLong())
+        promptPtr.asByteBuffer().put(packedPrompt)
+
+        fun intPtr(v: Int): BytePointer {
+            val buf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).apply { flip() }
+            return BytePointer(4L).apply { asByteBuffer().put(buf) }
+        }
+        fun longPtr(v: Long): BytePointer {
+            val buf = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).apply { flip() }
+            return BytePointer(8L).apply { asByteBuffer().put(buf) }
+        }
+        val widthPtr = intPtr(width)
+        val heightPtr = intPtr(height)
+        val stepsPtr = intPtr(steps)
+        val seedPtr = longPtr(seed)
+        val shape = longArrayOf(1L)
+
+        try {
+            checkTriton(
+                TRITONSERVER_InferenceRequestAddInput(request, "PROMPT", TRITONSERVER_TYPE_BYTES, shape, 1L),
+                "AddInput(PROMPT/image)",
+            )
+            checkTriton(
+                TRITONSERVER_InferenceRequestAppendInputData(
+                    request,
+                    "PROMPT",
+                    promptPtr,
+                    (4 + utf8.size).toLong(),
+                    TRITONSERVER_MEMORY_CPU,
+                    0L,
+                ),
+                "AppendInputData(PROMPT/image)",
+            )
+            fun addInt(name: String, ptr: BytePointer) {
+                checkTriton(
+                    TRITONSERVER_InferenceRequestAddInput(request, name, TRITONSERVER_TYPE_INT32, shape, 1L),
+                    "AddInput($name)",
+                )
+                checkTriton(
+                    TRITONSERVER_InferenceRequestAppendInputData(
+                        request, name, ptr, 4L, TRITONSERVER_MEMORY_CPU, 0L,
+                    ),
+                    "AppendInputData($name)",
+                )
+            }
+            addInt("WIDTH", widthPtr)
+            addInt("HEIGHT", heightPtr)
+            addInt("STEPS", stepsPtr)
+            checkTriton(
+                TRITONSERVER_InferenceRequestAddInput(request, "SEED", TRITONSERVER_TYPE_INT64, shape, 1L),
+                "AddInput(SEED)",
+            )
+            checkTriton(
+                TRITONSERVER_InferenceRequestAppendInputData(
+                    request, "SEED", seedPtr, 8L, TRITONSERVER_MEMORY_CPU, 0L,
+                ),
+                "AppendInputData(SEED)",
+            )
+            checkTriton(
+                TRITONSERVER_InferenceRequestAddRequestedOutput(request, "IMAGE"),
+                "AddRequestedOutput(IMAGE)",
+            )
+            checkTriton(
+                TRITONSERVER_InferenceRequestAddRequestedOutput(request, "METRICS"),
+                "AddRequestedOutput(METRICS/image)",
+            )
+
+            val responseFuture = CompletableFuture<TRITONSERVER_InferenceResponse>()
+            val completeFn = object : TRITONSERVER_InferenceResponseCompleteFn_t() {
+                override fun call(
+                    response: TRITONSERVER_InferenceResponse?,
+                    flags: Int,
+                    userp: Pointer?,
+                ) {
+                    if (response != null) {
+                        responseFuture.complete(response)
+                    } else if (!responseFuture.isDone) {
+                        responseFuture.completeExceptionally(
+                            IllegalStateException("Triton image completed with null response"),
+                        )
+                    }
+                }
+            }
+            try {
+                checkTriton(
+                    TRITONSERVER_InferenceRequestSetResponseCallback(
+                        request, allocator, null, completeFn, null,
+                    ),
+                    "SetResponseCallback(image)",
+                )
+                checkTriton(TRITONSERVER_ServerInferAsync(server, request, null), "ServerInferAsync(image)")
+                val response = responseFuture.get(300, TimeUnit.SECONDS)
+                val roundTripMs = (System.nanoTime() - t0) / 1_000_000.0
+                try {
+                    checkTriton(TRITONSERVER_InferenceResponseError(response), "InferenceResponseError(image)")
+                    val png = readBytesOutput(response, "IMAGE")
+                        ?: error("IMAGE output missing — load a task=image Metal model")
+                    val metrics = readBytesOutput(response, "METRICS")?.toString(StandardCharsets.UTF_8)
+                    TritonImageResult(pngBytes = png, metricsJson = metrics, jniRoundTripMs = roundTripMs)
+                } finally {
+                    TRITONSERVER_InferenceResponseDelete(response)?.let { TRITONSERVER_ErrorDelete(it) }
+                    completeFn.close()
+                }
+            } finally {
+                // request released by callback
+            }
+        } finally {
+            promptPtr.deallocate()
+            widthPtr.deallocate()
+            heightPtr.deallocate()
+            stepsPtr.deallocate()
+            seedPtr.deallocate()
+        }
+    }
+
+    private fun readFp32Output(response: TRITONSERVER_InferenceResponse, target: String): FloatArray? {
+        val outCountPtr = IntPointer(1)
+        checkTriton(TRITONSERVER_InferenceResponseOutputCount(response, outCountPtr), "OutputCount")
+        val outCount = outCountPtr.get(0)
+        for (idx in 0 until outCount) {
+            val outName = BytePointer()
+            val outDtype = IntPointer(1)
+            val outShape = LongPointer()
+            val outDims = LongPointer(1)
+            val outBase = Pointer()
+            val outByteSize = SizeTPointer(1)
+            val outMemType = IntPointer(1)
+            val outMemId = LongPointer(1)
+            val outUserp = Pointer()
+            checkTriton(
+                TRITONSERVER_InferenceResponseOutput(
+                    response, idx, outName, outDtype, outShape, outDims,
+                    outBase, outByteSize, outMemType, outMemId, outUserp,
+                ),
+                "InferenceResponseOutput($idx)",
+            )
+            val name = outName.string ?: ""
+            if (name != target) continue
+            val totalBytes = outByteSize.get(0).toInt()
+            if (totalBytes < 4 || outBase.isNull) return FloatArray(0)
+            val floats = totalBytes / 4
+            val arr = FloatArray(floats)
+            val bb = BytePointer(outBase).limit(totalBytes.toLong()).asByteBuffer().order(ByteOrder.LITTLE_ENDIAN)
+            bb.asFloatBuffer().get(arr)
+            return arr
+        }
+        return null
+    }
+
+    private fun readBytesOutput(response: TRITONSERVER_InferenceResponse, target: String): ByteArray? {
+        val outCountPtr = IntPointer(1)
+        checkTriton(TRITONSERVER_InferenceResponseOutputCount(response, outCountPtr), "OutputCount")
+        val outCount = outCountPtr.get(0)
+        for (idx in 0 until outCount) {
+            val outName = BytePointer()
+            val outDtype = IntPointer(1)
+            val outShape = LongPointer()
+            val outDims = LongPointer(1)
+            val outBase = Pointer()
+            val outByteSize = SizeTPointer(1)
+            val outMemType = IntPointer(1)
+            val outMemId = LongPointer(1)
+            val outUserp = Pointer()
+            checkTriton(
+                TRITONSERVER_InferenceResponseOutput(
+                    response, idx, outName, outDtype, outShape, outDims,
+                    outBase, outByteSize, outMemType, outMemId, outUserp,
+                ),
+                "InferenceResponseOutput($idx)",
+            )
+            val name = outName.string ?: ""
+            if (name != target) continue
+            val totalBytes = outByteSize.get(0).toInt()
+            if (totalBytes < 4 || outBase.isNull) return ByteArray(0)
+            val rawBytes = ByteArray(totalBytes)
+            BytePointer(outBase).limit(totalBytes.toLong()).get(rawBytes)
+            val strLen = ByteBuffer.wrap(rawBytes, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                .coerceIn(0, totalBytes - 4)
+            return rawBytes.copyOfRange(4, 4 + strLen)
+        }
+        return null
+    }
 
     suspend fun generateWithMetrics(
         promptOrChatMl: String,

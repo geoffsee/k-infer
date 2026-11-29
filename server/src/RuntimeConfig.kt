@@ -102,6 +102,29 @@ class RuntimeConfig(
         }
     }
 
+    /** Infer OpenAI capability from `parameters { key: "task" … }` in config.pbtxt. */
+    fun modelCapability(modelName: String, modelRoot: Path = modelRoot()): String {
+        val configPath = modelRoot.resolve(modelName).resolve("config.pbtxt")
+        if (!Files.isRegularFile(configPath)) return "chat"
+        return try {
+            val text = Files.readString(configPath)
+            val taskMatch = Regex(
+                """parameters\s*\{[^}]*key:\s*"task"[^}]*string_value:\s*"([^"]+)"""",
+                RegexOption.DOT_MATCHES_ALL,
+            ).find(text)
+                ?: Regex(
+                    """key:\s*"task"\s*value:\s*\{\s*string_value:\s*"([^"]+)"""",
+                ).find(text)
+            when (taskMatch?.groupValues?.getOrNull(1)?.lowercase()) {
+                "embed", "embedding", "embeddings" -> "embed"
+                "image", "images", "diffusion" -> "image"
+                else -> "chat"
+            }
+        } catch (_: Exception) {
+            "chat"
+        }
+    }
+
     fun hasModelWeights(modelName: String = snapshot().modelName, modelRoot: Path = modelRoot()): Boolean {
         val versionDir = modelRoot.resolve(modelName).resolve("1")
         if (!Files.isDirectory(versionDir)) return false

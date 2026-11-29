@@ -204,6 +204,97 @@ class ChatService(
         return ChatResponse(reply = text, metrics = metrics, mode = mode)
     }
 
+    /**
+     * Stateless generation from an OpenAI-style message list (no session memory).
+     * Used by `/v1/chat/completions` and `/v1/responses`.
+     */
+    suspend fun generateFromMessages(
+        messages: List<Pair<String, String>>,
+        maxTokens: Int = 96,
+        temperature: Float = 0.2f,
+    ): ChatResponse {
+        val snap = config.snapshot()
+        val load = progressFlow.value
+        if (load.state == "loading" && wantsMetal(snap)) {
+            error(load.message ?: "Local model is still loading…")
+        }
+        val backend = resolveBackend(snap)
+        val mode = backend.label(snap.modelName)
+        val system = messages.firstOrNull { it.first == "system" }?.second ?: systemPrompt
+        val history = messages.filter { it.first == "user" || it.first == "assistant" }
+        val lastUser = history.lastOrNull { it.first == "user" }?.second
+            ?: error("At least one user message is required")
+        val prior = if (history.lastOrNull()?.first == "user") history.dropLast(1) else history
+
+        return when (backend) {
+            Backend.Metal -> {
+                val metal = tritonMetal.get()
+                    ?: error("Metal backend selected but no model is loaded.")
+                val chatMl = buildChatMlPromptFrom(system, prior, lastUser)
+                val result = metal.generateWithMetrics(
+                    promptOrChatMl = chatMl,
+                    maxTokens = maxTokens,
+                    temperature = temperature,
+                    includeMetrics = true,
+                )
+                val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
+                config.lastMetrics = metrics
+                ChatResponse(reply = result.reply, metrics = metrics, mode = mode)
+            }
+            Backend.OpenAI -> {
+                val reply = cloud.complete(
+                    baseUrl = "https://api.openai.com/v1",
+                    apiKey = snap.openAiApiKey!!,
+                    model = "gpt-4o-mini",
+                    systemPrompt = system,
+                    history = prior,
+                    userMessage = lastUser,
+                )
+                ChatResponse(reply = reply, mode = mode)
+            }
+            Backend.Groq -> {
+                val reply = cloud.complete(
+                    baseUrl = "https://api.groq.com/openai/v1",
+                    apiKey = snap.groqApiKey!!,
+                    model = "llama-3.1-8b-instant",
+                    systemPrompt = system,
+                    history = prior,
+                    userMessage = lastUser,
+                )
+                ChatResponse(reply = reply, mode = mode)
+            }
+            Backend.Echo -> {
+                ChatResponse(reply = "(echo) You said: $lastUser", mode = mode)
+            }
+        }
+    }
+
+    fun metalOrNull(): TritonMetalService? = tritonMetal.get()
+
+    fun listModelCapabilities(): List<Pair<String, String>> =
+        config.availableModels().map { name ->
+            name to config.modelCapability(name)
+        }
+
+    private fun buildChatMlPromptFrom(
+        system: String,
+        history: List<Pair<String, String>>,
+        userMessage: String,
+    ): String = buildString {
+        append("<|im_start|>system\n")
+        append(system)
+        append("<|im_end|>\n")
+        for ((role, text) in history) {
+            append("<|im_start|>").append(role).append('\n')
+            append(text)
+            append("<|im_end|>\n")
+        }
+        append("<|im_start|>user\n")
+        append(userMessage)
+        append("<|im_end|>\n")
+        append("<|im_start|>assistant\n")
+    }
+
     fun streamReply(sessionId: String, message: String): Flow<StreamEvent> = flow {
         val trimmed = message.trim()
         require(trimmed.isNotBlank()) { "Message must not be blank." }

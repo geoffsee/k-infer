@@ -1730,4 +1730,325 @@ bool MetalLlmEngine::GenerateChatReply(
   }
 }
 
+bool MetalLlmEngine::Embed(
+    const std::string& text, std::vector<float>* embedding, std::string* err,
+    InferenceMetrics* metrics_out) {
+  if (!embedding) {
+    if (err) *err = "embedding output pointer is null";
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(infer_mu_);
+
+  @autoreleasepool {
+    auto t_total_start = Clock::now();
+    InferenceMetrics metrics{};
+
+    auto t_tok0 = Clock::now();
+    // Embeddings use raw text (no chat template).
+    std::string formatted = text;
+    if (formatted.rfind("RAW:", 0) == 0) {
+      formatted = formatted.substr(4);
+    }
+    std::vector<int32_t> prompt_tokens = tokenizer_.Encode(formatted);
+    if (prompt_tokens.empty()) {
+      // Fall back to a single unknown/pad-like encode of a space so we still return a vector.
+      prompt_tokens = tokenizer_.Encode(" ");
+    }
+    if (prompt_tokens.empty()) {
+      if (err) *err = "Tokenizer produced 0 tokens for embedding input";
+      return false;
+    }
+    int32_t max_prompt = std::max(1, config_.max_seq_len - 4);
+    if (static_cast<int32_t>(prompt_tokens.size()) > max_prompt) {
+      prompt_tokens.erase(
+          prompt_tokens.begin(),
+          prompt_tokens.end() - static_cast<ptrdiff_t>(max_prompt));
+    }
+    auto t_tok1 = Clock::now();
+    metrics.prompt_tokens = static_cast<int32_t>(prompt_tokens.size());
+    metrics.tokenize_ms = ElapsedMs(t_tok0, t_tok1);
+
+    const int32_t hidden = config_.hidden_size;
+    const int32_t inter = config_.intermediate_size;
+    const int32_t q_dim = config_.q_dim();
+    const int32_t kv_dim = config_.kv_dim();
+    const int32_t head_dim = config_.head_dim();
+    const int32_t q_heads = config_.num_attention_heads;
+    const int32_t kv_heads = config_.num_key_value_heads;
+    const float eps = config_.rms_norm_eps;
+    const uint64_t layer_kv_stride =
+        static_cast<uint64_t>(config_.max_seq_len) * static_cast<uint64_t>(kv_dim);
+
+    auto shard = [&](uint16_t idx) -> id<MTLBuffer> { return impl_->weight_shards[idx]; };
+
+    auto encode_linear = [&](id<MTLComputeCommandEncoder> enc, const LinearWeight& w,
+                             id<MTLBuffer> x_buf, NSUInteger x_byte_offset, id<MTLBuffer> y_buf,
+                             int32_t rows, int32_t cols, int32_t M) {
+      NSUInteger row_groups = static_cast<NSUInteger>((rows + 3) / 4);
+      NSUInteger m_groups = static_cast<NSUInteger>((M + 7) / 8);
+      if (w.quant_bits == 4) {
+        [enc setComputePipelineState:impl_->pso_matmul_q4];
+        [enc setBuffer:shard(w.weight.shard_idx) offset:w.weight.byte_offset atIndex:0];
+        [enc setBuffer:shard(w.scales.shard_idx) offset:w.scales.byte_offset atIndex:1];
+        [enc setBuffer:shard(w.biases.shard_idx) offset:w.biases.byte_offset atIndex:2];
+        [enc setBuffer:x_buf offset:x_byte_offset atIndex:3];
+        [enc setBuffer:y_buf offset:0 atIndex:4];
+        [enc setBytes:&rows length:sizeof(int32_t) atIndex:5];
+        [enc setBytes:&cols length:sizeof(int32_t) atIndex:6];
+        [enc setBytes:&M length:sizeof(int32_t) atIndex:7];
+        [enc setBytes:&w.scales.is_f16 length:sizeof(int32_t) atIndex:8];
+      } else if (w.quant_bits == 8) {
+        [enc setComputePipelineState:impl_->pso_matmul_q8];
+        [enc setBuffer:shard(w.weight.shard_idx) offset:w.weight.byte_offset atIndex:0];
+        [enc setBuffer:shard(w.scales.shard_idx) offset:w.scales.byte_offset atIndex:1];
+        [enc setBuffer:shard(w.biases.shard_idx) offset:w.biases.byte_offset atIndex:2];
+        [enc setBuffer:x_buf offset:x_byte_offset atIndex:3];
+        [enc setBuffer:y_buf offset:0 atIndex:4];
+        [enc setBytes:&rows length:sizeof(int32_t) atIndex:5];
+        [enc setBytes:&cols length:sizeof(int32_t) atIndex:6];
+        [enc setBytes:&M length:sizeof(int32_t) atIndex:7];
+        [enc setBytes:&w.scales.is_f16 length:sizeof(int32_t) atIndex:8];
+      } else {
+        [enc setComputePipelineState:impl_->pso_matmul_dense];
+        [enc setBuffer:shard(w.weight.shard_idx) offset:w.weight.byte_offset atIndex:0];
+        [enc setBuffer:x_buf offset:x_byte_offset atIndex:1];
+        [enc setBuffer:y_buf offset:0 atIndex:2];
+        [enc setBytes:&rows length:sizeof(int32_t) atIndex:3];
+        [enc setBytes:&cols length:sizeof(int32_t) atIndex:4];
+        [enc setBytes:&M length:sizeof(int32_t) atIndex:5];
+        [enc setBytes:&w.weight.is_f16 length:sizeof(int32_t) atIndex:6];
+      }
+      [enc dispatchThreadgroups:MTLSizeMake(row_groups, m_groups, 1)
+          threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    };
+
+    auto run_forward_embed_chunk = [&](const int32_t* tok_ptr, int32_t M, int32_t start_pos) {
+      std::memcpy([impl_->buf_tokens contents], tok_ptr, static_cast<size_t>(M) * sizeof(int32_t));
+
+      id<MTLCommandBuffer> cmd = [impl_->queue commandBuffer];
+      id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+
+      const auto& emb = impl_->embed_tokens;
+      if (emb.quant_bits == 4) {
+        [enc setComputePipelineState:impl_->pso_embed_q4];
+        [enc setBuffer:impl_->buf_tokens offset:0 atIndex:0];
+        [enc setBuffer:shard(emb.weight.shard_idx) offset:emb.weight.byte_offset atIndex:1];
+        [enc setBuffer:shard(emb.scales.shard_idx) offset:emb.scales.byte_offset atIndex:2];
+        [enc setBuffer:shard(emb.biases.shard_idx) offset:emb.biases.byte_offset atIndex:3];
+        [enc setBuffer:impl_->buf_x offset:0 atIndex:4];
+        [enc setBytes:&hidden length:sizeof(int32_t) atIndex:5];
+        [enc setBytes:&M length:sizeof(int32_t) atIndex:6];
+        [enc setBytes:&emb.scales.is_f16 length:sizeof(int32_t) atIndex:7];
+      } else if (emb.quant_bits == 8) {
+        [enc setComputePipelineState:impl_->pso_embed_q8];
+        [enc setBuffer:impl_->buf_tokens offset:0 atIndex:0];
+        [enc setBuffer:shard(emb.weight.shard_idx) offset:emb.weight.byte_offset atIndex:1];
+        [enc setBuffer:shard(emb.scales.shard_idx) offset:emb.scales.byte_offset atIndex:2];
+        [enc setBuffer:shard(emb.biases.shard_idx) offset:emb.biases.byte_offset atIndex:3];
+        [enc setBuffer:impl_->buf_x offset:0 atIndex:4];
+        [enc setBytes:&hidden length:sizeof(int32_t) atIndex:5];
+        [enc setBytes:&M length:sizeof(int32_t) atIndex:6];
+        [enc setBytes:&emb.scales.is_f16 length:sizeof(int32_t) atIndex:7];
+      } else {
+        [enc setComputePipelineState:impl_->pso_embed_dense];
+        [enc setBuffer:impl_->buf_tokens offset:0 atIndex:0];
+        [enc setBuffer:shard(emb.weight.shard_idx) offset:emb.weight.byte_offset atIndex:1];
+        [enc setBuffer:impl_->buf_x offset:0 atIndex:2];
+        [enc setBytes:&hidden length:sizeof(int32_t) atIndex:3];
+        [enc setBytes:&M length:sizeof(int32_t) atIndex:4];
+        [enc setBytes:&emb.weight.is_f16 length:sizeof(int32_t) atIndex:5];
+      }
+      [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(hidden),
+                                       static_cast<NSUInteger>(M), 1)
+          threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+
+      const int32_t total_hidden = M * hidden;
+      const int32_t total_inter = M * inter;
+      const int32_t rope_pairs = q_heads * (head_dim / 2);
+
+      for (int32_t l = 0; l < config_.num_hidden_layers; ++l) {
+        const auto& lw = impl_->layers[static_cast<size_t>(l)];
+        uint64_t kv_layer_offset = static_cast<uint64_t>(l) * layer_kv_stride;
+
+        [enc setComputePipelineState:impl_->pso_rmsnorm];
+        [enc setBuffer:impl_->buf_x offset:0 atIndex:0];
+        [enc setBuffer:shard(lw.input_layernorm.shard_idx)
+                offset:lw.input_layernorm.byte_offset
+               atIndex:1];
+        [enc setBuffer:impl_->buf_norm offset:0 atIndex:2];
+        [enc setBytes:&hidden length:sizeof(int32_t) atIndex:3];
+        [enc setBytes:&eps length:sizeof(float) atIndex:4];
+        [enc setBytes:&lw.input_layernorm.is_f16 length:sizeof(int32_t) atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(M), 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+
+        encode_linear(enc, lw.q_proj, impl_->buf_norm, 0, impl_->buf_q, q_dim, hidden, M);
+        encode_linear(enc, lw.k_proj, impl_->buf_norm, 0, impl_->buf_k, kv_dim, hidden, M);
+        encode_linear(enc, lw.v_proj, impl_->buf_norm, 0, impl_->buf_v, kv_dim, hidden, M);
+
+        if (config_.has_qk_norm) {
+          [enc setComputePipelineState:impl_->pso_head_rmsnorm];
+          [enc setBuffer:impl_->buf_q offset:0 atIndex:0];
+          [enc setBuffer:shard(lw.q_norm.shard_idx) offset:lw.q_norm.byte_offset atIndex:1];
+          [enc setBytes:&q_heads length:sizeof(int32_t) atIndex:2];
+          [enc setBytes:&head_dim length:sizeof(int32_t) atIndex:3];
+          [enc setBytes:&eps length:sizeof(float) atIndex:4];
+          [enc setBytes:&lw.q_norm.is_f16 length:sizeof(int32_t) atIndex:5];
+          [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(q_heads),
+                                                static_cast<NSUInteger>(M), 1)
+              threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+
+          [enc setComputePipelineState:impl_->pso_head_rmsnorm];
+          [enc setBuffer:impl_->buf_k offset:0 atIndex:0];
+          [enc setBuffer:shard(lw.k_norm.shard_idx) offset:lw.k_norm.byte_offset atIndex:1];
+          [enc setBytes:&kv_heads length:sizeof(int32_t) atIndex:2];
+          [enc setBytes:&head_dim length:sizeof(int32_t) atIndex:3];
+          [enc setBytes:&eps length:sizeof(float) atIndex:4];
+          [enc setBytes:&lw.k_norm.is_f16 length:sizeof(int32_t) atIndex:5];
+          [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(kv_heads),
+                                                static_cast<NSUInteger>(M), 1)
+              threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        }
+
+        [enc setComputePipelineState:impl_->pso_rope_kv];
+        [enc setBuffer:impl_->buf_q offset:0 atIndex:0];
+        [enc setBuffer:impl_->buf_k offset:0 atIndex:1];
+        [enc setBuffer:impl_->buf_v offset:0 atIndex:2];
+        [enc setBuffer:impl_->buf_k_cache offset:0 atIndex:3];
+        [enc setBuffer:impl_->buf_v_cache offset:0 atIndex:4];
+        [enc setBuffer:impl_->buf_rope_freqs offset:0 atIndex:5];
+        [enc setBytes:&q_heads length:sizeof(int32_t) atIndex:6];
+        [enc setBytes:&kv_heads length:sizeof(int32_t) atIndex:7];
+        [enc setBytes:&head_dim length:sizeof(int32_t) atIndex:8];
+        [enc setBytes:&start_pos length:sizeof(int32_t) atIndex:9];
+        [enc setBytes:&M length:sizeof(int32_t) atIndex:10];
+        [enc setBytes:&kv_layer_offset length:sizeof(uint64_t) atIndex:11];
+        [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(rope_pairs),
+                                         static_cast<NSUInteger>(M), 1)
+            threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+
+        [enc setComputePipelineState:impl_->pso_attn];
+        [enc setBuffer:impl_->buf_q offset:0 atIndex:0];
+        [enc setBuffer:impl_->buf_k_cache offset:0 atIndex:1];
+        [enc setBuffer:impl_->buf_v_cache offset:0 atIndex:2];
+        [enc setBuffer:impl_->buf_attn_out offset:0 atIndex:3];
+        [enc setBytes:&q_heads length:sizeof(int32_t) atIndex:4];
+        [enc setBytes:&kv_heads length:sizeof(int32_t) atIndex:5];
+        [enc setBytes:&head_dim length:sizeof(int32_t) atIndex:6];
+        [enc setBytes:&start_pos length:sizeof(int32_t) atIndex:7];
+        [enc setBytes:&kv_layer_offset length:sizeof(uint64_t) atIndex:8];
+        [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(q_heads),
+                                              static_cast<NSUInteger>(M), 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+
+        encode_linear(enc, lw.o_proj, impl_->buf_attn_out, 0, impl_->buf_proj_out, hidden, q_dim, M);
+
+        [enc setComputePipelineState:impl_->pso_residual];
+        [enc setBuffer:impl_->buf_x offset:0 atIndex:0];
+        [enc setBuffer:impl_->buf_proj_out offset:0 atIndex:1];
+        [enc setBytes:&total_hidden length:sizeof(int32_t) atIndex:2];
+        [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(total_hidden), 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+
+        [enc setComputePipelineState:impl_->pso_rmsnorm];
+        [enc setBuffer:impl_->buf_x offset:0 atIndex:0];
+        [enc setBuffer:shard(lw.post_attention_layernorm.shard_idx)
+                offset:lw.post_attention_layernorm.byte_offset
+               atIndex:1];
+        [enc setBuffer:impl_->buf_norm offset:0 atIndex:2];
+        [enc setBytes:&hidden length:sizeof(int32_t) atIndex:3];
+        [enc setBytes:&eps length:sizeof(float) atIndex:4];
+        [enc setBytes:&lw.post_attention_layernorm.is_f16 length:sizeof(int32_t) atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(M), 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+
+        encode_linear(enc, lw.gate_proj, impl_->buf_norm, 0, impl_->buf_gate, inter, hidden, M);
+        encode_linear(enc, lw.up_proj, impl_->buf_norm, 0, impl_->buf_up, inter, hidden, M);
+
+        [enc setComputePipelineState:impl_->pso_swiglu];
+        [enc setBuffer:impl_->buf_gate offset:0 atIndex:0];
+        [enc setBuffer:impl_->buf_up offset:0 atIndex:1];
+        [enc setBuffer:impl_->buf_mlp_hidden offset:0 atIndex:2];
+        [enc setBytes:&total_inter length:sizeof(int32_t) atIndex:3];
+        [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(total_inter), 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+
+        encode_linear(enc, lw.down_proj, impl_->buf_mlp_hidden, 0, impl_->buf_proj_out, hidden, inter, M);
+
+        [enc setComputePipelineState:impl_->pso_residual];
+        [enc setBuffer:impl_->buf_x offset:0 atIndex:0];
+        [enc setBuffer:impl_->buf_proj_out offset:0 atIndex:1];
+        [enc setBytes:&total_hidden length:sizeof(int32_t) atIndex:2];
+        [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(total_hidden), 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      }
+
+      // Final RMSNorm over all positions in this chunk → buf_norm [M, hidden]
+      [enc setComputePipelineState:impl_->pso_rmsnorm];
+      [enc setBuffer:impl_->buf_x offset:0 atIndex:0];
+      [enc setBuffer:shard(impl_->final_norm.shard_idx)
+              offset:impl_->final_norm.byte_offset
+             atIndex:1];
+      [enc setBuffer:impl_->buf_norm offset:0 atIndex:2];
+      [enc setBytes:&hidden length:sizeof(int32_t) atIndex:3];
+      [enc setBytes:&eps length:sizeof(float) atIndex:4];
+      [enc setBytes:&impl_->final_norm.is_f16 length:sizeof(int32_t) atIndex:5];
+      [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(M), 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+
+      [enc endEncoding];
+      [cmd commit];
+      [cmd waitUntilCompleted];
+    };
+
+    std::vector<double> acc(static_cast<size_t>(hidden), 0.0);
+    int32_t token_count = 0;
+
+    auto t_prefill0 = Clock::now();
+    int32_t pos = 0;
+    const int32_t total_prompt = static_cast<int32_t>(prompt_tokens.size());
+    while (pos < total_prompt) {
+      int32_t chunk = std::min(kPrefillChunkMax, total_prompt - pos);
+      run_forward_embed_chunk(prompt_tokens.data() + pos, chunk, pos);
+      const float* norms = static_cast<const float*>([impl_->buf_norm contents]);
+      for (int32_t t = 0; t < chunk; ++t) {
+        const float* row = norms + static_cast<size_t>(t) * static_cast<size_t>(hidden);
+        for (int32_t h = 0; h < hidden; ++h) {
+          acc[static_cast<size_t>(h)] += static_cast<double>(row[h]);
+        }
+      }
+      token_count += chunk;
+      pos += chunk;
+    }
+    auto t_prefill1 = Clock::now();
+    metrics.prefill_gpu_ms = ElapsedMs(t_prefill0, t_prefill1);
+
+    embedding->assign(static_cast<size_t>(hidden), 0.0f);
+    if (token_count > 0) {
+      double inv = 1.0 / static_cast<double>(token_count);
+      double norm_sq = 0.0;
+      for (int32_t h = 0; h < hidden; ++h) {
+        double v = acc[static_cast<size_t>(h)] * inv;
+        (*embedding)[static_cast<size_t>(h)] = static_cast<float>(v);
+        norm_sq += v * v;
+      }
+      double norm = std::sqrt(norm_sq);
+      if (norm > 1e-12) {
+        float inv_n = static_cast<float>(1.0 / norm);
+        for (float& v : *embedding) v *= inv_n;
+      }
+    }
+
+    auto t_end = Clock::now();
+    metrics.total_ms = ElapsedMs(t_total_start, t_end);
+    metrics.generated_tokens = 0;
+    if (metrics.prefill_gpu_ms > 0.0) {
+      metrics.input_tokens_per_sec =
+          static_cast<double>(metrics.prompt_tokens) / (metrics.prefill_gpu_ms / 1000.0);
+    }
+    if (metrics_out) *metrics_out = metrics;
+    return true;
+  }
+}
+
 }  // namespace triton::backend::metal

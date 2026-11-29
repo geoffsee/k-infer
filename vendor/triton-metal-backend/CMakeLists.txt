@@ -19,6 +19,7 @@ find_package(nlohmann_json REQUIRED)
 add_library(triton_metal SHARED
   src/triton_metal_backend.mm
   src/metal_llm_engine.mm
+  src/metal_diffusion_engine.mm
   src/bpe_tokenizer.cc
 )
 
@@ -51,6 +52,9 @@ target_link_libraries(triton_metal PRIVATE
   nlohmann_json::nlohmann_json
   "-framework Metal"
   "-framework Foundation"
+  "-framework CoreGraphics"
+  "-framework ImageIO"
+  "-framework UniformTypeIdentifiers"
 )
 
 add_executable(triton_metal_bench

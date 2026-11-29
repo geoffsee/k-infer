@@ -13,10 +13,20 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import org.gsio.kkt.CancelLoadResponse
 import org.gsio.kkt.ChatRequest
 import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ModelLoadProgress
+import org.gsio.kkt.OpenAiChatCompletionRequest
+import org.gsio.kkt.OpenAiChatCompletionResponse
+import org.gsio.kkt.OpenAiChatMessage
+import org.gsio.kkt.OpenAiEmbeddingsRequest
+import org.gsio.kkt.OpenAiErrorResponse
+import org.gsio.kkt.OpenAiImagesRequest
+import org.gsio.kkt.OpenAiModelList
+import org.gsio.kkt.OpenAiResponseObject
+import org.gsio.kkt.OpenAiResponsesRequest
 import org.gsio.kkt.ServerHealthResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -188,6 +198,234 @@ class ApplicationTest {
             "JVM_JNI_STATUS: jniLoaderMs=${triton.jniLoaderMs}, tritonServerNewMs=${triton.tritonServerNewMs}, " +
                 "jniRoundTripMs=${detailed.jniRoundTripMs}, metrics=${detailed.metricsJson}",
         )
+    }
+
+    @Test
+    fun testOpenAiListModelsEcho() = testApplication {
+        application { module(echoService()) }
+        val response = chatClient().get("/v1/models")
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.body<OpenAiModelList>()
+        assertTrue(body.data.any { it.id == "echo" && it.capability == "chat" })
+    }
+
+    @Test
+    fun testOpenAiChatCompletionsEcho() = testApplication {
+        application { module(echoService()) }
+        val response = chatClient().post("/v1/chat/completions") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                OpenAiChatCompletionRequest(
+                    model = "echo",
+                    messages = listOf(OpenAiChatMessage(role = "user", content = "hello")),
+                ),
+            )
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.body<OpenAiChatCompletionResponse>()
+        assertEquals("(echo) You said: hello", body.choices.first().message.content)
+        assertEquals("chat.completion", body.`object`)
+        assertNotNull(body.usage)
+    }
+
+    @Test
+    fun testOpenAiChatCompletionsStreamEcho() = testApplication {
+        application { module(echoService()) }
+        val response = client.post("/v1/chat/completions") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                """{"model":"echo","stream":true,"messages":[{"role":"user","content":"hi"}]}""",
+            )
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        val text = response.bodyAsText()
+        assertTrue(text.contains("data: "))
+        assertTrue(text.contains("[DONE]"))
+        assertTrue(text.contains("chat.completion.chunk") || text.contains("\"delta\""))
+    }
+
+    @Test
+    fun testOpenAiResponsesEcho() = testApplication {
+        application { module(echoService()) }
+        val create = chatClient().post("/v1/responses") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                OpenAiResponsesRequest(
+                    model = "echo",
+                    input = JsonPrimitive("ping"),
+                ),
+            )
+        }
+        assertEquals(HttpStatusCode.OK, create.status)
+        val body = create.body<OpenAiResponseObject>()
+        assertEquals("completed", body.status)
+        assertTrue(body.output.first().content.first().text.contains("ping"))
+
+        val fetched = chatClient().get("/v1/responses/${body.id}")
+        assertEquals(HttpStatusCode.OK, fetched.status)
+        assertEquals(body.id, fetched.body<OpenAiResponseObject>().id)
+    }
+
+    @Test
+    fun testOpenAiEmbeddingsWithoutMetalReturns501() = testApplication {
+        application { module(echoService()) }
+        val response = chatClient().post("/v1/embeddings") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                OpenAiEmbeddingsRequest(
+                    model = "echo",
+                    input = JsonPrimitive("hello"),
+                ),
+            )
+        }
+        assertEquals(HttpStatusCode.NotImplemented, response.status)
+        val err = response.body<OpenAiErrorResponse>()
+        assertEquals("embeddings_unavailable", err.error.code)
+    }
+
+    @Test
+    fun testOpenAiImagesWithoutMetalReturns501() = testApplication {
+        application { module(echoService()) }
+        val response = chatClient().post("/v1/images/generations") {
+            contentType(ContentType.Application.Json)
+            setBody(OpenAiImagesRequest(prompt = "a red cube", size = "256x256"))
+        }
+        assertEquals(HttpStatusCode.NotImplemented, response.status)
+        val err = response.body<OpenAiErrorResponse>()
+        assertEquals("images_unavailable", err.error.code)
+    }
+
+    @Test
+    fun testOpenAiMetalChatCompletions() = testApplication {
+        val triton = TritonMetalService.tryCreateFromEnvironment()
+        if (triton == null) {
+            println("SKIP openai metal chat: set TRITON_MODEL_REPOSITORY (+ optional TRITON_MODEL_NAME)")
+            return@testApplication
+        }
+        application {
+            module(
+                ChatService(
+                    config = RuntimeConfig(
+                        initialOpenAiKey = null,
+                        initialGroqKey = null,
+                        initialBackend = PreferredBackend.Auto,
+                        initialModelName = triton.modelName,
+                        initialModelRepositoryPath = triton.repositoryPath,
+                    ),
+                    initialTritonMetal = triton,
+                    startMetalAsync = false,
+                ),
+            )
+        }
+        val response = chatClient().post("/v1/chat/completions") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                OpenAiChatCompletionRequest(
+                    model = triton.modelName,
+                    messages = listOf(
+                        OpenAiChatMessage(
+                            role = "user",
+                            content = "What is the capital of France? Answer in one short sentence.",
+                        ),
+                    ),
+                    maxTokens = 32,
+                    temperature = 0.0,
+                ),
+            )
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.body<OpenAiChatCompletionResponse>()
+        assertTrue(
+            body.choices.first().message.content.orEmpty().contains("Paris", ignoreCase = true),
+            "Expected Paris in OpenAI chat reply, got: ${body.choices.first().message.content}",
+        )
+    }
+
+    @Test
+    fun testOpenAiMetalEmbeddings() = testApplication {
+        val triton = TritonMetalService.tryCreateFromEnvironment()
+        if (triton == null) {
+            println("SKIP openai metal embeddings: set TRITON_MODEL_REPOSITORY (+ optional TRITON_MODEL_NAME)")
+            return@testApplication
+        }
+        application {
+            module(
+                ChatService(
+                    config = RuntimeConfig(
+                        initialOpenAiKey = null,
+                        initialGroqKey = null,
+                        initialBackend = PreferredBackend.Auto,
+                        initialModelName = triton.modelName,
+                        initialModelRepositoryPath = triton.repositoryPath,
+                    ),
+                    initialTritonMetal = triton,
+                    startMetalAsync = false,
+                ),
+            )
+        }
+        val response = chatClient().post("/v1/embeddings") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                OpenAiEmbeddingsRequest(
+                    model = triton.modelName,
+                    input = JsonPrimitive("hello world"),
+                ),
+            )
+        }
+        if (response.status == HttpStatusCode.NotImplemented) {
+            println(
+                "SKIP openai metal embeddings: model config lacks EMBEDDING output " +
+                    "(add TYPE_FP32 EMBEDDING or parameters.task=embed). status=${response.status}",
+            )
+            return@testApplication
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.body<org.gsio.kkt.OpenAiEmbeddingsResponse>()
+        assertTrue(body.data.first().embedding.isNotEmpty())
+    }
+
+    @Test
+    fun testOpenAiMetalImages() = testApplication {
+        val triton = TritonMetalService.tryCreateFromEnvironment()
+        if (triton == null) {
+            println("SKIP openai metal images: set TRITON_MODEL_REPOSITORY (+ optional TRITON_MODEL_NAME)")
+            return@testApplication
+        }
+        application {
+            module(
+                ChatService(
+                    config = RuntimeConfig(
+                        initialOpenAiKey = null,
+                        initialGroqKey = null,
+                        initialBackend = PreferredBackend.Auto,
+                        initialModelName = triton.modelName,
+                        initialModelRepositoryPath = triton.repositoryPath,
+                    ),
+                    initialTritonMetal = triton,
+                    startMetalAsync = false,
+                ),
+            )
+        }
+        val response = chatClient().post("/v1/images/generations") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                OpenAiImagesRequest(
+                    model = triton.modelName,
+                    prompt = "a blue square",
+                    size = "128x128",
+                ),
+            )
+        }
+        if (response.status == HttpStatusCode.NotImplemented) {
+            println(
+                "SKIP openai metal images: need parameters.task=image model. status=${response.status}",
+            )
+            return@testApplication
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.body<org.gsio.kkt.OpenAiImagesResponse>()
+        assertNotNull(body.data.first().b64_json)
+        assertTrue(body.data.first().b64_json!!.isNotEmpty())
     }
 
     private fun echoService() = ChatService(

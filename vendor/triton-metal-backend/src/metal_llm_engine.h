@@ -83,6 +83,11 @@ class MetalLlmEngine {
       float temperature, std::string* reply, std::string* err,
       InferenceMetrics* metrics = nullptr);
 
+  /** Mean-pool last-layer hidden states (post final RMSNorm) and L2-normalize. */
+  bool Embed(
+      const std::string& text, std::vector<float>* embedding, std::string* err,
+      InferenceMetrics* metrics = nullptr);
+
   std::string device_name() const;
   const LlamaConfig& config() const { return config_; }
   const LoadMetrics& load_metrics() const { return load_metrics_; }

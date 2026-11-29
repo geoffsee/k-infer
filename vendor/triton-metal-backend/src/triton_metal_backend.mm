@@ -1,3 +1,4 @@
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -6,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "metal_diffusion_engine.h"
 #include "metal_llm_engine.h"
 #include "triton/core/tritonbackend.h"
 #include "triton/core/tritonserver.h"
@@ -22,21 +24,33 @@ using Clock = std::chrono::steady_clock;
     }                                \
   } while (false)
 
+enum class TaskKind { Chat, Embed, Image };
+
 struct ModelState {
   std::string name;
   uint64_t version = 1;
   std::string version_dir;
+  TaskKind task = TaskKind::Chat;
   int32_t default_max_tokens = 128;
   float default_temperature = 0.2f;
   int32_t max_seq_len_override = 0;
-  std::shared_ptr<triton::backend::metal::MetalLlmEngine> engine;
+  int32_t default_width = 512;
+  int32_t default_height = 512;
+  int32_t default_steps = 4;
+  std::shared_ptr<triton::backend::metal::MetalLlmEngine> llm;
+  std::shared_ptr<triton::backend::metal::MetalDiffusionEngine> diffusion;
 };
 
 struct InstanceState {
   std::string name;
-  std::shared_ptr<triton::backend::metal::MetalLlmEngine> engine;
+  TaskKind task = TaskKind::Chat;
   int32_t default_max_tokens = 128;
   float default_temperature = 0.2f;
+  int32_t default_width = 512;
+  int32_t default_height = 512;
+  int32_t default_steps = 4;
+  std::shared_ptr<triton::backend::metal::MetalLlmEngine> llm;
+  std::shared_ptr<triton::backend::metal::MetalDiffusionEngine> diffusion;
 };
 
 bool IsOutputRequested(TRITONBACKEND_Request* request, const char* target_name) {
@@ -85,7 +99,25 @@ TRITONSERVER_Error* WriteTritonBytesOutput(
   return nullptr;
 }
 
-// Reads a Triton BYTES tensor (4-byte little-endian length prefix + UTF-8 bytes)
+TRITONSERVER_Error* WriteTritonFp32Vector(
+    TRITONBACKEND_Response* response, const char* output_name, const std::vector<float>& values) {
+  const int64_t out_shape[1] = {static_cast<int64_t>(values.size())};
+  TRITONBACKEND_Output* output = nullptr;
+  RETURN_IF_ERR(TRITONBACKEND_ResponseOutput(
+      response, &output, output_name, TRITONSERVER_TYPE_FP32, out_shape, 1));
+
+  uint64_t total_bytes = values.size() * sizeof(float);
+  void* out_buffer = nullptr;
+  TRITONSERVER_MemoryType out_mem_type = TRITONSERVER_MEMORY_CPU;
+  int64_t out_mem_id = 0;
+  RETURN_IF_ERR(
+      TRITONBACKEND_OutputBuffer(output, &out_buffer, total_bytes, &out_mem_type, &out_mem_id));
+  if (out_buffer != nullptr && total_bytes > 0) {
+    std::memcpy(out_buffer, values.data(), total_bytes);
+  }
+  return nullptr;
+}
+
 bool ReadTritonStringInput(
     TRITONBACKEND_Request* request, const char* input_name, std::string* out,
     std::string* err_msg) {
@@ -243,6 +275,37 @@ std::string BuildMetricsJson(
   return j.dump();
 }
 
+std::string BuildDiffusionMetricsJson(
+    const triton::backend::metal::MetalDiffusionEngine& engine,
+    const triton::backend::metal::DiffusionMetrics& m) {
+  nlohmann::json j = {
+      {"device", engine.device_name()},
+      {"model_config",
+       {{"model_type", engine.config().model_type},
+        {"has_transformer_weights", engine.config().has_transformer_weights}}},
+      {"inference",
+       {{"width", m.width},
+        {"height", m.height},
+        {"steps", m.steps},
+        {"total_ms", m.total_ms},
+        {"encode_ms", m.encode_ms},
+        {"denoise_ms", m.denoise_ms},
+        {"decode_ms", m.decode_ms},
+        {"png_ms", m.png_ms}}}};
+  return j.dump();
+}
+
+TaskKind ParseTask(const nlohmann::json& params) {
+  if (!params.contains("task") || !params["task"].contains("string_value")) {
+    return TaskKind::Chat;
+  }
+  std::string task = params["task"]["string_value"].get<std::string>();
+  for (char& c : task) c = static_cast<char>(::tolower(c));
+  if (task == "embed" || task == "embedding" || task == "embeddings") return TaskKind::Embed;
+  if (task == "image" || task == "images" || task == "diffusion") return TaskKind::Image;
+  return TaskKind::Chat;
+}
+
 }  // namespace
 
 extern "C" {
@@ -304,6 +367,7 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInitialize(
     auto cfg_json = nlohmann::json::parse(cfg_str);
     if (cfg_json.contains("parameters") && cfg_json["parameters"].is_object()) {
       const auto& params = cfg_json["parameters"];
+      state->task = ParseTask(params);
       if (params.contains("max_new_tokens") &&
           params["max_new_tokens"].contains("string_value")) {
         state->default_max_tokens =
@@ -324,31 +388,46 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInitialize(
         state->max_seq_len_override =
             std::stoi(params["max_seq_len"]["string_value"].get<std::string>());
       }
+      if (params.contains("width") && params["width"].contains("string_value")) {
+        state->default_width = std::stoi(params["width"]["string_value"].get<std::string>());
+      }
+      if (params.contains("height") && params["height"].contains("string_value")) {
+        state->default_height = std::stoi(params["height"]["string_value"].get<std::string>());
+      }
+      if (params.contains("steps") && params["steps"].contains("string_value")) {
+        state->default_steps = std::stoi(params["steps"]["string_value"].get<std::string>());
+      }
     }
   } catch (...) {
   }
 
-  state->engine = std::make_shared<triton::backend::metal::MetalLlmEngine>();
   std::string init_err;
-  if (!state->engine->Initialize(state->version_dir, &init_err, state->max_seq_len_override)) {
-    return TRITONSERVER_ErrorNew(
-        TRITONSERVER_ERROR_INTERNAL,
-        ("Metal backend failed initializing model '" + state->name + "': " + init_err).c_str());
+  if (state->task == TaskKind::Image) {
+    state->diffusion = std::make_shared<triton::backend::metal::MetalDiffusionEngine>();
+    if (!state->diffusion->Initialize(state->version_dir, &init_err)) {
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_INTERNAL,
+          ("Metal diffusion engine failed for '" + state->name + "': " + init_err).c_str());
+    }
+  } else {
+    state->llm = std::make_shared<triton::backend::metal::MetalLlmEngine>();
+    if (!state->llm->Initialize(state->version_dir, &init_err, state->max_seq_len_override)) {
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_INTERNAL,
+          ("Metal backend failed initializing model '" + state->name + "': " + init_err).c_str());
+    }
+    double total_model_init_ms =
+        std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    state->llm->set_triton_model_init_ms(total_model_init_ms);
   }
 
-  double total_model_init_ms =
-      std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-  state->engine->set_triton_model_init_ms(total_model_init_ms);
-
-  const auto& lm = state->engine->load_metrics();
+  std::string task_label =
+      state->task == TaskKind::Embed ? "embed" : (state->task == TaskKind::Image ? "image" : "chat");
+  std::string device = state->task == TaskKind::Image ? state->diffusion->device_name()
+                                                      : state->llm->device_name();
   std::string msg = "Metal backend loaded model '" + state->name + "' v" +
-                    std::to_string(state->version) + " on GPU: " + state->engine->device_name() +
-                    " in " + std::to_string(total_model_init_ms) + " ms (shader=" +
-                    std::to_string(lm.metal_init_shader_ms) + "ms, tokenizer=" +
-                    std::to_string(lm.tokenizer_total_ms) + "ms, header=" +
-                    std::to_string(lm.safetensors_header_ms) + "ms, weights=" +
-                    std::to_string(lm.weights_upload_ms) + "ms, kv_alloc=" +
-                    std::to_string(lm.kv_activation_alloc_ms) + "ms)";
+                    std::to_string(state->version) + " task=" + task_label +
+                    " on GPU: " + device;
   TRITONSERVER_LogMessage(TRITONSERVER_LOG_INFO, __FILE__, __LINE__, msg.c_str());
 
   RETURN_IF_ERR(TRITONBACKEND_ModelSetState(model, reinterpret_cast<void*>(state.release())));
@@ -377,9 +456,14 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceInitialize(
 
   auto inst_state = std::make_unique<InstanceState>();
   inst_state->name = cname ? cname : "instance_0";
-  inst_state->engine = model_state->engine;
+  inst_state->task = model_state->task;
+  inst_state->llm = model_state->llm;
+  inst_state->diffusion = model_state->diffusion;
   inst_state->default_max_tokens = model_state->default_max_tokens;
   inst_state->default_temperature = model_state->default_temperature;
+  inst_state->default_width = model_state->default_width;
+  inst_state->default_height = model_state->default_height;
+  inst_state->default_steps = model_state->default_steps;
 
   RETURN_IF_ERR(TRITONBACKEND_ModelInstanceSetState(
       instance, reinterpret_cast<void*>(inst_state.release())));
@@ -414,17 +498,113 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceExecute(
       continue;
     }
 
-    std::string prompt;
-    std::string read_err;
-    if (!ReadTritonStringInput(request, "PROMPT", &prompt, &read_err)) {
-      TRITONSERVER_Error* send_err = TRITONSERVER_ErrorNew(
-          TRITONSERVER_ERROR_INVALID_ARG,
-          ("Missing or invalid PROMPT input: " + read_err).c_str());
+    auto fail = [&](TRITONSERVER_Error_Code code, const std::string& msg) {
+      TRITONSERVER_Error* send_err = TRITONSERVER_ErrorNew(code, msg.c_str());
       TRITONSERVER_ErrorDelete(
           TRITONBACKEND_ResponseSend(response, TRITONSERVER_RESPONSE_COMPLETE_FINAL, send_err));
       TRITONSERVER_ErrorDelete(send_err);
       TRITONSERVER_ErrorDelete(
           TRITONBACKEND_RequestRelease(request, TRITONSERVER_REQUEST_RELEASE_ALL));
+    };
+
+    const bool want_embed = inst_state->task == TaskKind::Embed ||
+                            IsOutputRequested(request, "EMBEDDING");
+    const bool want_image = inst_state->task == TaskKind::Image ||
+                            IsOutputRequested(request, "IMAGE");
+
+    if (want_embed && !want_image) {
+      if (!inst_state->llm) {
+        fail(TRITONSERVER_ERROR_INTERNAL, "Embed task has no LLM engine");
+        continue;
+      }
+      std::string input_text;
+      std::string read_err;
+      // Prefer INPUT; fall back to PROMPT for convenience.
+      if (!ReadTritonStringInput(request, "INPUT", &input_text, &read_err)) {
+        if (!ReadTritonStringInput(request, "PROMPT", &input_text, &read_err)) {
+          fail(TRITONSERVER_ERROR_INVALID_ARG, "Missing INPUT/PROMPT: " + read_err);
+          continue;
+        }
+      }
+      std::vector<float> embedding;
+      std::string gen_err;
+      triton::backend::metal::InferenceMetrics inf_metrics{};
+      if (!inst_state->llm->Embed(input_text, &embedding, &gen_err, &inf_metrics)) {
+        fail(TRITONSERVER_ERROR_INTERNAL, gen_err);
+        continue;
+      }
+      TRITONSERVER_Error* out_err = nullptr;
+      if (IsOutputRequested(request, "EMBEDDING")) {
+        out_err = WriteTritonFp32Vector(response, "EMBEDDING", embedding);
+      }
+      if (out_err == nullptr && IsOutputRequested(request, "METRICS")) {
+        out_err = WriteTritonBytesOutput(
+            response, "METRICS", BuildMetricsJson(*inst_state->llm, inf_metrics));
+      }
+      TRITONSERVER_ErrorDelete(
+          TRITONBACKEND_ResponseSend(response, TRITONSERVER_RESPONSE_COMPLETE_FINAL, out_err));
+      if (out_err != nullptr) TRITONSERVER_ErrorDelete(out_err);
+      TRITONSERVER_ErrorDelete(
+          TRITONBACKEND_RequestRelease(request, TRITONSERVER_REQUEST_RELEASE_ALL));
+      continue;
+    }
+
+    if (want_image) {
+      if (!inst_state->diffusion) {
+        // Chat-only models cannot serve IMAGE; require task=image model.
+        fail(
+            TRITONSERVER_ERROR_UNSUPPORTED,
+            "IMAGE output requires a Metal model with parameters.task=image");
+        continue;
+      }
+      std::string prompt;
+      std::string read_err;
+      if (!ReadTritonStringInput(request, "PROMPT", &prompt, &read_err)) {
+        fail(TRITONSERVER_ERROR_INVALID_ARG, "Missing PROMPT: " + read_err);
+        continue;
+      }
+      int32_t width = inst_state->default_width;
+      int32_t height = inst_state->default_height;
+      int32_t steps = inst_state->default_steps;
+      int64_t seed = 0;
+      ReadOptionalScalarInput<int32_t>(request, "WIDTH", &width);
+      ReadOptionalScalarInput<int32_t>(request, "HEIGHT", &height);
+      ReadOptionalScalarInput<int32_t>(request, "STEPS", &steps);
+      ReadOptionalScalarInput<int64_t>(request, "SEED", &seed);
+
+      std::string png;
+      std::string gen_err;
+      triton::backend::metal::DiffusionMetrics diff_metrics{};
+      if (!inst_state->diffusion->GenerateImage(
+              prompt, width, height, steps, seed, &png, &gen_err, &diff_metrics)) {
+        fail(TRITONSERVER_ERROR_INTERNAL, gen_err);
+        continue;
+      }
+      TRITONSERVER_Error* out_err = nullptr;
+      if (IsOutputRequested(request, "IMAGE")) {
+        out_err = WriteTritonBytesOutput(response, "IMAGE", png);
+      }
+      if (out_err == nullptr && IsOutputRequested(request, "METRICS")) {
+        out_err = WriteTritonBytesOutput(
+            response, "METRICS", BuildDiffusionMetricsJson(*inst_state->diffusion, diff_metrics));
+      }
+      TRITONSERVER_ErrorDelete(
+          TRITONBACKEND_ResponseSend(response, TRITONSERVER_RESPONSE_COMPLETE_FINAL, out_err));
+      if (out_err != nullptr) TRITONSERVER_ErrorDelete(out_err);
+      TRITONSERVER_ErrorDelete(
+          TRITONBACKEND_RequestRelease(request, TRITONSERVER_REQUEST_RELEASE_ALL));
+      continue;
+    }
+
+    // Default: chat
+    if (!inst_state->llm) {
+      fail(TRITONSERVER_ERROR_INTERNAL, "Chat task has no LLM engine");
+      continue;
+    }
+    std::string prompt;
+    std::string read_err;
+    if (!ReadTritonStringInput(request, "PROMPT", &prompt, &read_err)) {
+      fail(TRITONSERVER_ERROR_INVALID_ARG, "Missing or invalid PROMPT input: " + read_err);
       continue;
     }
 
@@ -437,15 +617,9 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceExecute(
     std::string reply_text;
     std::string gen_err;
     triton::backend::metal::InferenceMetrics inf_metrics{};
-    if (!inst_state->engine->GenerateChatReply(
+    if (!inst_state->llm->GenerateChatReply(
             prompt, max_tokens, temperature, &reply_text, &gen_err, &inf_metrics)) {
-      TRITONSERVER_Error* send_err =
-          TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INTERNAL, gen_err.c_str());
-      TRITONSERVER_ErrorDelete(
-          TRITONBACKEND_ResponseSend(response, TRITONSERVER_RESPONSE_COMPLETE_FINAL, send_err));
-      TRITONSERVER_ErrorDelete(send_err);
-      TRITONSERVER_ErrorDelete(
-          TRITONBACKEND_RequestRelease(request, TRITONSERVER_REQUEST_RELEASE_ALL));
+      fail(TRITONSERVER_ERROR_INTERNAL, gen_err);
       continue;
     }
 
@@ -454,7 +628,7 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceExecute(
       out_err = WriteTritonBytesOutput(response, "REPLY", reply_text);
     }
     if (out_err == nullptr && IsOutputRequested(request, "METRICS")) {
-      std::string metrics_json = BuildMetricsJson(*inst_state->engine, inf_metrics);
+      std::string metrics_json = BuildMetricsJson(*inst_state->llm, inf_metrics);
       out_err = WriteTritonBytesOutput(response, "METRICS", metrics_json);
     }
 
