@@ -1,4 +1,4 @@
-package org.gsio.kkt.server
+package org.gsio.kkt.runtime
 
 import java.util.Base64
 import java.util.UUID
@@ -12,13 +12,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.gsio.kkt.OpenAiChatChoice
 import org.gsio.kkt.OpenAiChatChunkChoice
 import org.gsio.kkt.OpenAiChatCompletionChunk
 import org.gsio.kkt.OpenAiChatCompletionRequest
 import org.gsio.kkt.OpenAiChatCompletionResponse
 import org.gsio.kkt.OpenAiChatDelta
-import org.gsio.kkt.OpenAiChatMessage
 import org.gsio.kkt.OpenAiEmbeddingData
 import org.gsio.kkt.OpenAiEmbeddingsRequest
 import org.gsio.kkt.OpenAiEmbeddingsResponse
@@ -35,9 +33,10 @@ import org.gsio.kkt.OpenAiResponseUsage
 import org.gsio.kkt.OpenAiResponsesRequest
 import org.gsio.kkt.OpenAiUsage
 
-/** OpenAI-compatible /v1 API surface backed by [ChatService] / [TritonMetalService]. */
+/** OpenAI-compatible /v1 API surface backed by [ChatService] / [OpenAiClient]. */
 class OpenAiCompatService(
     private val chat: ChatService,
+    private val client: OpenAiClient = HybridOpenAiClient(chat),
 ) {
     private val responses = ConcurrentHashMap<String, OpenAiResponseObject>()
     private val json = Json { ignoreUnknownKeys = true }
@@ -59,35 +58,8 @@ class OpenAiCompatService(
         listModels().data.firstOrNull { it.id == id }
 
     suspend fun chatCompletion(request: OpenAiChatCompletionRequest): OpenAiChatCompletionResponse {
-        val model = resolveChatModel(request.model)
-        val messages = request.messages.mapNotNull { msg ->
-            val content = msg.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            msg.role to content
-        }
-        require(messages.any { it.first == "user" }) { "messages must include a user turn" }
-        val maxTokens = request.maxTokens ?: request.maxCompletionTokens ?: 96
-        val temperature = (request.temperature ?: 0.2).toFloat()
-        val result = chat.generateFromMessages(messages, maxTokens, temperature)
-        val id = "chatcmpl-${UUID.randomUUID().toString().take(12)}"
-        val created = System.currentTimeMillis() / 1000
-        val promptTokens = result.metrics?.promptTokens ?: estimateTokens(messages.joinToString(" ") { it.second })
-        val completionTokens = result.metrics?.generatedTokens ?: estimateTokens(result.reply)
-        return OpenAiChatCompletionResponse(
-            id = id,
-            created = created,
-            model = model,
-            choices = listOf(
-                OpenAiChatChoice(
-                    message = OpenAiChatMessage(role = "assistant", content = result.reply),
-                    finishReason = "stop",
-                ),
-            ),
-            usage = OpenAiUsage(
-                promptTokens = promptTokens,
-                completionTokens = completionTokens,
-                totalTokens = promptTokens + completionTokens,
-            ),
-        )
+        val resolved = request.copy(model = resolveChatModel(request.model))
+        return client.complete(resolved)
     }
 
     fun streamChatCompletion(request: OpenAiChatCompletionRequest): Flow<String> = flow {

@@ -35,29 +35,46 @@ import org.gsio.kkt.RuntimeSettingsRequest
 import org.gsio.kkt.SessionClearResponse
 import org.gsio.kkt.StopResponse
 import org.gsio.kkt.StreamEvent
+import org.gsio.kkt.runtime.ChatService
+import org.gsio.kkt.runtime.KInferConfig
+import org.gsio.kkt.runtime.KInferRuntime
+import org.gsio.kkt.runtime.Meter
+import org.gsio.kkt.runtime.OpenAiCompatException
+import org.gsio.kkt.runtime.OpenAiCompatService
+import org.gsio.kkt.runtime.PreferredBackend
+import org.gsio.kkt.runtime.TritonMetalService
 
 fun main() {
-    // Start HTTP first; ChatService loads Metal asynchronously and reports progress on /health.
-    val chat = ChatService(config = RuntimeConfig())
+    val runtime = KInferRuntime.start(config = KInferConfig.fromEnv())
     embeddedServer(
         Netty,
         port = 8080,
         host = "0.0.0.0",
-        module = { module(chat) },
+        module = { module(runtime) },
     ).start(wait = true)
 }
 
 fun Application.module(
-    chat: ChatService = ChatService(config = RuntimeConfig()),
+    runtime: KInferRuntime = KInferRuntime.start(
+        config = KInferConfig(backend = PreferredBackend.Echo),
+        startMetalAsync = false,
+    ),
+) {
+    module(runtime.chat, runtime.openAiCompat(), onClose = { runtime.close() })
+}
+
+fun Application.module(
+    chat: ChatService,
+    openAi: OpenAiCompatService = OpenAiCompatService(chat),
+    onClose: () -> Unit = { chat.close() },
 ) {
     val json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
     }
-    val openAi = OpenAiCompatService(chat)
 
     monitor.subscribe(ApplicationStopped) {
-        chat.close()
+        onClose()
     }
     install(ContentNegotiation) {
         json(json)
@@ -269,3 +286,27 @@ fun Application.module(
         }
     }
 }
+
+/** Test helper: echo-only runtime without Metal load. */
+internal fun echoRuntime(meter: Meter = Meter.None): KInferRuntime =
+    KInferRuntime.start(
+        config = KInferConfig(backend = PreferredBackend.Echo),
+        meter = meter,
+        startMetalAsync = false,
+    )
+
+/** Test helper: wrap a preloaded Metal service. */
+internal fun metalRuntime(
+    triton: TritonMetalService,
+    meter: Meter = Meter.None,
+): KInferRuntime =
+    KInferRuntime.start(
+        config = KInferConfig(
+            backend = PreferredBackend.Auto,
+            modelName = triton.modelName,
+            modelRepositoryPath = triton.repositoryPath,
+        ),
+        meter = meter,
+        initialTritonMetal = triton,
+        startMetalAsync = false,
+    )

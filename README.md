@@ -17,11 +17,11 @@ export TRITON_MODEL_NAME=qwen3-1.7b   # subdir under that repo
 
 What you should see:
 
-| Mode | When | What replies look like |
-|------|------|------------------------|
-| `triton-metal (<name>)` | Metal backend + Triton repo configured | On-device model answers + tok/s HUD |
-| `openai` / `groq` | API key set, Metal unavailable or preferred | Cloud model answers |
-| `echo` | Nothing configured | `(echo) You said: …` |
+| Mode                    | When                                        | What replies look like              |
+| ----------------------- | ------------------------------------------- | ----------------------------------- |
+| `triton-metal (<name>)` | Metal backend + Triton repo configured      | On-device model answers + tok/s HUD |
+| `openai` / `groq`       | API key set, Metal unavailable or preferred | Cloud model answers                 |
+| `echo`                  | Nothing configured                          | `(echo) You said: …`                |
 
 Confirm health anytime:
 
@@ -45,13 +45,13 @@ curl -s http://localhost:8080/health | python3 -m json.tool
 
 Base URL: `http://localhost:8080/v1` (no auth). Supported:
 
-| Endpoint | Notes |
-|----------|--------|
-| `GET /v1/models` | Local Triton models + capability (`chat` / `embed` / `image`) |
-| `POST /v1/chat/completions` | JSON or SSE (`stream: true`) |
-| `POST /v1/responses` | Non-stream + SSE; `GET /v1/responses/{id}` for chaining |
-| `POST /v1/embeddings` | Mean-pooled Metal hidden states (needs `EMBEDDING` output or `task=embed`) |
-| `POST /v1/images/generations` | `b64_json` PNG from Metal diffusion (`task=image`) |
+| Endpoint                      | Notes                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------- |
+| `GET /v1/models`              | Local Triton models + capability (`chat` / `embed` / `image`)              |
+| `POST /v1/chat/completions`   | JSON or SSE (`stream: true`)                                               |
+| `POST /v1/responses`          | Non-stream + SSE; `GET /v1/responses/{id}` for chaining                    |
+| `POST /v1/embeddings`         | Mean-pooled Metal hidden states (needs `EMBEDDING` output or `task=embed`) |
+| `POST /v1/images/generations` | `b64_json` PNG from Metal diffusion (`task=image`)                         |
 
 Realtime WebSocket is **not** supported.
 
@@ -92,12 +92,12 @@ Or set **Model repository path** / **Model name** in the app Settings dialog (re
 
 ### If something fails
 
-| Symptom | Likely fix |
-|---------|------------|
-| “Couldn't reach the chat server” | Run desktop app (auto-boots server) or `./kotlin run -m server` |
-| Echo replies only | Configure a Triton repo + Metal `.so`, or set an API key in **Settings** |
-| Slow first message | Normal — Metal model load / first Triton init can take a bit |
-| Wrong process on :8080 | Stop the other listener; k-infer expects its own server |
+| Symptom                          | Likely fix                                                               |
+| -------------------------------- | ------------------------------------------------------------------------ |
+| “Couldn't reach the chat server” | Run desktop app (auto-boots server) or `./kotlin run -m server`          |
+| Echo replies only                | Configure a Triton repo + Metal `.so`, or set an API key in **Settings** |
+| Slow first message               | Normal — Metal model load / first Triton init can take a bit             |
+| Wrong process on :8080           | Stop the other listener; k-infer expects its own server                  |
 
 ## Product features
 
@@ -116,7 +116,8 @@ Or set **Model repository path** / **Model name** in the app Settings dialog (re
 - [`app/shared`](./app/shared) — Compose UI + HTTP client shared by desktop/web
 - [`app/webApp`](./app/webApp) — Kotlin/Wasm chat client
 - [`core`](./core) — shared API models and connection hints
-- [`server`](./server) — Ktor chat server (Triton Metal → OpenAI → Groq → echo)
+- [`runtime`](./runtime) — `KInferRuntime` / `Client` / `Meter` library (Metal → OpenAI → Groq → echo)
+- [`server`](./server) — thin Ktor app that boots [KInferRuntime](./runtime) and mounts `/v1`
 - [`vendor/triton-metal-backend`](./vendor/triton-metal-backend) — Metal Triton backend (`libtriton_metal.so`)
 - [`scripts/`](./scripts) — web dev bootstrap, desktop packaging
 

@@ -28,6 +28,7 @@ import org.gsio.kkt.OpenAiModelList
 import org.gsio.kkt.OpenAiResponseObject
 import org.gsio.kkt.OpenAiResponsesRequest
 import org.gsio.kkt.ServerHealthResponse
+import org.gsio.kkt.runtime.TritonMetalService
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -39,7 +40,7 @@ class ApplicationTest {
     @Test
     fun testRoot() = testApplication {
         application {
-            module(echoService())
+            module(echoRuntime())
         }
         val response = client.get("/")
         assertEquals(HttpStatusCode.OK, response.status)
@@ -49,7 +50,7 @@ class ApplicationTest {
     @Test
     fun testChatEchoesWithoutApiKey() = testApplication {
         application {
-            module(echoService())
+            module(echoRuntime())
         }
         val response = chatClient().post("/chat") {
             contentType(ContentType.Application.Json)
@@ -64,7 +65,7 @@ class ApplicationTest {
     @Test
     fun testBlankMessageIsRejected() = testApplication {
         application {
-            module(echoService())
+            module(echoRuntime())
         }
         val response = chatClient().post("/chat") {
             contentType(ContentType.Application.Json)
@@ -76,7 +77,7 @@ class ApplicationTest {
     @Test
     fun testHealthReportsHints() = testApplication {
         application {
-            module(echoService())
+            module(echoRuntime())
         }
         val health = chatClient().get("/health").body<ServerHealthResponse>()
         assertEquals("echo", health.mode)
@@ -88,7 +89,7 @@ class ApplicationTest {
     @Test
     fun testModelLoadStreamEmitsTerminalForEcho() = testApplication {
         application {
-            module(echoService())
+            module(echoRuntime())
         }
         val response = client.get("/model/load/stream")
         assertEquals(HttpStatusCode.OK, response.status)
@@ -102,7 +103,7 @@ class ApplicationTest {
     @Test
     fun testCancelLoadWhenIdleIsNoOp() = testApplication {
         application {
-            module(echoService())
+            module(echoRuntime())
         }
         val response = chatClient().post("/model/load/cancel")
         assertEquals(HttpStatusCode.OK, response.status)
@@ -119,19 +120,7 @@ class ApplicationTest {
             return@testApplication
         }
         application {
-            module(
-                ChatService(
-                    config = RuntimeConfig(
-                        initialOpenAiKey = null,
-                        initialGroqKey = null,
-                        initialBackend = PreferredBackend.Auto,
-                        initialModelName = triton.modelName,
-                        initialModelRepositoryPath = triton.repositoryPath,
-                    ),
-                    initialTritonMetal = triton,
-                    startMetalAsync = false,
-                ),
-            )
+            module(metalRuntime(triton))
         }
         val health = chatClient().get("/health").body<ServerHealthResponse>()
         assertEquals("ready", health.modelLoad?.state)
@@ -148,19 +137,7 @@ class ApplicationTest {
         }
 
         application {
-            module(
-                ChatService(
-                    config = RuntimeConfig(
-                        initialOpenAiKey = null,
-                        initialGroqKey = null,
-                        initialBackend = PreferredBackend.Auto,
-                        initialModelName = triton.modelName,
-                        initialModelRepositoryPath = triton.repositoryPath,
-                    ),
-                    initialTritonMetal = triton,
-                    startMetalAsync = false,
-                ),
-            )
+            module(metalRuntime(triton))
         }
 
         val health = chatClient().get("/health").body<ServerHealthResponse>()
@@ -202,7 +179,7 @@ class ApplicationTest {
 
     @Test
     fun testOpenAiListModelsEcho() = testApplication {
-        application { module(echoService()) }
+        application { module(echoRuntime()) }
         val response = chatClient().get("/v1/models")
         assertEquals(HttpStatusCode.OK, response.status)
         val body = response.body<OpenAiModelList>()
@@ -211,7 +188,7 @@ class ApplicationTest {
 
     @Test
     fun testOpenAiChatCompletionsEcho() = testApplication {
-        application { module(echoService()) }
+        application { module(echoRuntime()) }
         val response = chatClient().post("/v1/chat/completions") {
             contentType(ContentType.Application.Json)
             setBody(
@@ -230,7 +207,7 @@ class ApplicationTest {
 
     @Test
     fun testOpenAiChatCompletionsStreamEcho() = testApplication {
-        application { module(echoService()) }
+        application { module(echoRuntime()) }
         val response = client.post("/v1/chat/completions") {
             contentType(ContentType.Application.Json)
             setBody(
@@ -246,7 +223,7 @@ class ApplicationTest {
 
     @Test
     fun testOpenAiResponsesEcho() = testApplication {
-        application { module(echoService()) }
+        application { module(echoRuntime()) }
         val create = chatClient().post("/v1/responses") {
             contentType(ContentType.Application.Json)
             setBody(
@@ -268,7 +245,7 @@ class ApplicationTest {
 
     @Test
     fun testOpenAiEmbeddingsWithoutMetalReturns501() = testApplication {
-        application { module(echoService()) }
+        application { module(echoRuntime()) }
         val response = chatClient().post("/v1/embeddings") {
             contentType(ContentType.Application.Json)
             setBody(
@@ -285,7 +262,7 @@ class ApplicationTest {
 
     @Test
     fun testOpenAiImagesWithoutMetalReturns501() = testApplication {
-        application { module(echoService()) }
+        application { module(echoRuntime()) }
         val response = chatClient().post("/v1/images/generations") {
             contentType(ContentType.Application.Json)
             setBody(OpenAiImagesRequest(prompt = "a red cube", size = "256x256"))
@@ -303,19 +280,7 @@ class ApplicationTest {
             return@testApplication
         }
         application {
-            module(
-                ChatService(
-                    config = RuntimeConfig(
-                        initialOpenAiKey = null,
-                        initialGroqKey = null,
-                        initialBackend = PreferredBackend.Auto,
-                        initialModelName = triton.modelName,
-                        initialModelRepositoryPath = triton.repositoryPath,
-                    ),
-                    initialTritonMetal = triton,
-                    startMetalAsync = false,
-                ),
-            )
+            module(metalRuntime(triton))
         }
         val response = chatClient().post("/v1/chat/completions") {
             contentType(ContentType.Application.Json)
@@ -349,19 +314,7 @@ class ApplicationTest {
             return@testApplication
         }
         application {
-            module(
-                ChatService(
-                    config = RuntimeConfig(
-                        initialOpenAiKey = null,
-                        initialGroqKey = null,
-                        initialBackend = PreferredBackend.Auto,
-                        initialModelName = triton.modelName,
-                        initialModelRepositoryPath = triton.repositoryPath,
-                    ),
-                    initialTritonMetal = triton,
-                    startMetalAsync = false,
-                ),
-            )
+            module(metalRuntime(triton))
         }
         val response = chatClient().post("/v1/embeddings") {
             contentType(ContentType.Application.Json)
@@ -392,19 +345,7 @@ class ApplicationTest {
             return@testApplication
         }
         application {
-            module(
-                ChatService(
-                    config = RuntimeConfig(
-                        initialOpenAiKey = null,
-                        initialGroqKey = null,
-                        initialBackend = PreferredBackend.Auto,
-                        initialModelName = triton.modelName,
-                        initialModelRepositoryPath = triton.repositoryPath,
-                    ),
-                    initialTritonMetal = triton,
-                    startMetalAsync = false,
-                ),
-            )
+            module(metalRuntime(triton))
         }
         val response = chatClient().post("/v1/images/generations") {
             contentType(ContentType.Application.Json)
@@ -427,16 +368,6 @@ class ApplicationTest {
         assertNotNull(body.data.first().b64_json)
         assertTrue(body.data.first().b64_json!!.isNotEmpty())
     }
-
-    private fun echoService() = ChatService(
-        config = RuntimeConfig(
-            initialOpenAiKey = null,
-            initialGroqKey = null,
-            initialBackend = PreferredBackend.Echo,
-        ),
-        initialTritonMetal = null,
-        startMetalAsync = false,
-    )
 
     private fun ApplicationTestBuilder.chatClient() = createClient {
         install(ContentNegotiation) {

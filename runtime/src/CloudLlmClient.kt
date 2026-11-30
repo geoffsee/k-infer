@@ -1,4 +1,4 @@
-package org.gsio.kkt.server
+package org.gsio.kkt.runtime
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body

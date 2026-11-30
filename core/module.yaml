@@ -1,6 +1,6 @@
 product:
   type: kmp/lib
-  platforms: [ jvm, wasmJs ]
+  platforms: [jvm, wasmJs]
 
 dependencies:
   - $kotlin.serialization.json

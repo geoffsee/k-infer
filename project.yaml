@@ -3,4 +3,5 @@ modules:
   - app/shared
   - app/webApp
   - core
+  - runtime
   - server

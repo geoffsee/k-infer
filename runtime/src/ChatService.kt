@@ -1,4 +1,4 @@
-package org.gsio.kkt.server
+package org.gsio.kkt.runtime
 
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -37,6 +37,7 @@ class ChatService(
     val config: RuntimeConfig = RuntimeConfig(),
     initialTritonMetal: TritonMetalService? = null,
     private val cloud: CloudLlmClient = CloudLlmClient(),
+    private val meter: Meter = Meter.None,
     startMetalAsync: Boolean = initialTritonMetal == null,
 ) : AutoCloseable {
 
@@ -226,7 +227,8 @@ class ChatService(
             ?: error("At least one user message is required")
         val prior = if (history.lastOrNull()?.first == "user") history.dropLast(1) else history
 
-        return when (backend) {
+        val started = System.nanoTime()
+        val response = when (backend) {
             Backend.Metal -> {
                 val metal = tritonMetal.get()
                     ?: error("Metal backend selected but no model is loaded.")
@@ -267,7 +269,29 @@ class ChatService(
                 ChatResponse(reply = "(echo) You said: $lastUser", mode = mode)
             }
         }
+        val promptTokens = response.metrics?.promptTokens
+            ?: estimateTokens(messages.joinToString(" ") { it.second })
+        val completionTokens = response.metrics?.generatedTokens
+            ?: estimateTokens(response.reply)
+        meter.record(
+            Usage(
+                backend = mode,
+                model = when (backend) {
+                    Backend.Metal -> snap.modelName.ifBlank { metalModelName() }
+                    Backend.OpenAI -> "gpt-4o-mini"
+                    Backend.Groq -> "llama-3.1-8b-instant"
+                    Backend.Echo -> "echo"
+                },
+                promptTokens = promptTokens,
+                completionTokens = completionTokens,
+                latencyMs = (System.nanoTime() - started) / 1_000_000L,
+            ),
+        )
+        return response
     }
+
+    private fun metalModelName(): String =
+        tritonMetal.get()?.modelName ?: "metal"
 
     fun metalOrNull(): TritonMetalService? = tritonMetal.get()
 
@@ -318,7 +342,16 @@ class ChatService(
 
         val history = sessions.computeIfAbsent(sessionId) { ArrayDeque() }
 
+        val started = System.nanoTime()
         try {
+            var promptTokens = 0
+            var completionTokens = 0
+            var modelId = when (backend) {
+                Backend.Metal -> snap.modelName.ifBlank { metalModelName() }
+                Backend.OpenAI -> "gpt-4o-mini"
+                Backend.Groq -> "llama-3.1-8b-instant"
+                Backend.Echo -> "echo"
+            }
             when (backend) {
                 Backend.Metal -> {
                     val metal = tritonMetal.get()
@@ -328,6 +361,9 @@ class ChatService(
                     currentCoroutineContext().ensureActive()
                     val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
                     config.lastMetrics = metrics
+                    promptTokens = metrics.promptTokens ?: estimateTokens(trimmed)
+                    completionTokens = metrics.generatedTokens ?: estimateTokens(result.reply)
+                    modelId = metal.modelName
                     emitChunks(result.reply)
                     emit(StreamEvent(type = "metrics", metrics = metrics))
                     synchronized(history) { appendTurn(history, trimmed, result.reply) }
@@ -343,6 +379,8 @@ class ChatService(
                         userMessage = trimmed,
                     )
                     currentCoroutineContext().ensureActive()
+                    promptTokens = estimateTokens(trimmed)
+                    completionTokens = estimateTokens(reply)
                     emitChunks(reply)
                     synchronized(history) { appendTurn(history, trimmed, reply) }
                 }
@@ -357,16 +395,29 @@ class ChatService(
                         userMessage = trimmed,
                     )
                     currentCoroutineContext().ensureActive()
+                    promptTokens = estimateTokens(trimmed)
+                    completionTokens = estimateTokens(reply)
                     emitChunks(reply)
                     synchronized(history) { appendTurn(history, trimmed, reply) }
                 }
 
                 Backend.Echo -> {
                     val reply = "(echo) You said: $trimmed"
+                    promptTokens = estimateTokens(trimmed)
+                    completionTokens = estimateTokens(reply)
                     emitChunks(reply)
                     synchronized(history) { appendTurn(history, trimmed, reply) }
                 }
             }
+            meter.record(
+                Usage(
+                    backend = backend.label(snap.modelName),
+                    model = modelId,
+                    promptTokens = promptTokens,
+                    completionTokens = completionTokens,
+                    latencyMs = (System.nanoTime() - started) / 1_000_000L,
+                ),
+            )
             emit(StreamEvent(type = "done"))
         } catch (_: CancellationException) {
             emit(
