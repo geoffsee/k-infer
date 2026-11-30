@@ -387,7 +387,8 @@ class TritonMetalService(
         height: Int = 512,
         steps: Int = 4,
         seed: Long = 0L,
-    ): ByteArray = generateImageWithMetrics(prompt, width, height, steps, seed).pngBytes
+        inferModelName: String? = null,
+    ): ByteArray = generateImageWithMetrics(prompt, width, height, steps, seed, inferModelName).pngBytes
 
     suspend fun generateImageWithMetrics(
         prompt: String,
@@ -395,11 +396,13 @@ class TritonMetalService(
         height: Int = 512,
         steps: Int = 4,
         seed: Long = 0L,
+        inferModelName: String? = null,
     ): TritonImageResult = withContext(Dispatchers.IO) {
+        val targetModel = inferModelName?.takeIf { it.isNotBlank() } ?: modelName
         val t0 = System.nanoTime()
         val request = TRITONSERVER_InferenceRequest()
         checkTriton(
-            TRITONSERVER_InferenceRequestNew(request, server, modelName, -1L),
+            TRITONSERVER_InferenceRequestNew(request, server, targetModel, -1L),
             "InferenceRequestNew(image)",
         )
         checkTriton(

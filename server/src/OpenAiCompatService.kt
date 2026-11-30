@@ -264,6 +264,9 @@ class OpenAiCompatService(
                     code = "images_unavailable",
                 ),
             )
+        val imageModel = request.model?.takeIf { it.isNotBlank() }
+            ?: chat.listModelCapabilities().firstOrNull { it.second == "image" }?.first
+            ?: metal.modelName
         val (width, height) = parseSize(request.size)
         val png = try {
             metal.generateImage(
@@ -272,12 +275,13 @@ class OpenAiCompatService(
                 height = height,
                 steps = 4,
                 seed = prompt.hashCode().toLong(),
+                inferModelName = imageModel,
             )
         } catch (t: Throwable) {
             throw OpenAiCompatException(
                 status = 501,
                 body = OpenAiErrorBody(
-                    message = "Image generation failed on `${metal.modelName}`: ${t.message}. " +
+                    message = "Image generation failed on `$imageModel`: ${t.message}. " +
                         "Load a model with parameters.task=image.",
                     type = "not_implemented_error",
                     code = "images_unavailable",
