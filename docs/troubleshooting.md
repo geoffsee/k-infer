@@ -13,7 +13,12 @@ Inspect `mode`, `modelReady`, `selectedModel`, `availableModels`, `modelLoad.sta
 
 | Symptom | Check |
 | --- | --- |
-| `tritonserver ... LOCAL` dependency not found | Provision the main and all referenced native/redist JavaCPP jars in Maven local; see [installation](installation.md) |
+| `tritonserver ... LOCAL` dependency not found | Provision matching JVM bindings in Maven local; native classifier jars are no longer runtime dependencies |
+| No bundled native distribution | Select `K_INFER_NATIVE_MODE` while packaging, or set `TRITON_RUNTIME_DIR` to a complete manifest-backed bundle |
+| Invalid explicit native runtime | Correct or unset the explicit override; invalid values never fall through to a system SDK |
+| Native integrity failure | Use a new bundle version/cache location after diagnosing corruption; active cache versions are not overwritten |
+| Bundle not approved / ABI baseline exceeded | Resolve release lock blockers; only explicitly requested development assembly permits unapproved inputs |
+| GPU/ABI probe failed | Check Metal availability or GB10/sm_121, driver API >= 13000, and glibc/macOS baseline |
 | JNI load/link failure | Match host architecture, Triton core version, JavaCPP jars, and native library dependencies |
 | Port 8080 already in use | Reuse the intended server or stop the process you own; host/port are hardcoded |
 | Desktop cannot find project root | Run from the checkout or set `K_INFER_HOME` to it |
@@ -26,11 +31,12 @@ When `scripts/dev-web.sh` starts the server, its log is `build/dev-server.log`. 
 - Set `TRITON_MODEL_REPOSITORY` to an absolute path and `TRITON_MODEL_NAME` to the actual model directory.
 - Confirm that the model has `config.pbtxt` and a populated numeric version directory.
 - Confirm that `config.pbtxt` selects the installed `metal` or `cuda` backend.
-- Set `TRITON_BACKEND_DIR` to the parent backend directory, not the `.so` file or its `metal/`/`cuda/` subdirectory.
+- Embed a complete native bundle or set `TRITON_RUNTIME_DIR` to one.
+- If using `TRITON_BACKEND_DIR`, also select an explicit runtime/home; point to the parent, not its `.so` or platform subdirectory.
 - Check for `libtriton_metal.so` or `libtriton_cuda.so` under that parent.
 - Use `K_INFER_BACKEND=local`. `K_INFER_BACKEND=cuda` is not recognized and becomes `auto`.
 
-Backend discovery picks the first directory containing either local library. A stale earlier candidate can take precedence over a later correct installation.
+There is no implicit `/opt/tritonserver`, home SDK, or preset-build discovery. Remove `LD_PRELOAD`, `LD_LIBRARY_PATH`, and `DYLD_*` before loading local inference. See [native distributions](native-distributions.md).
 
 The `/health` endpoint can return HTTP 200 while a model is still loading or unavailable. Wait for the reported model-load state, not only HTTP reachability.
 

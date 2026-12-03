@@ -1,0 +1,33 @@
+tasks:
+  nativeBuild:
+    action: !org.gsio.kinfer.nativebuild.nativeBuild
+      moduleRoot: ${module.rootDir}
+      sources: ${module.rootDir}/../kernels
+      lock: ${module.rootDir}/../native/dependencies.lock.json
+      pipeline: ${module.rootDir}/../scripts/native_bundle.py
+      outputDir: ${taskOutputDir}
+      settings: ${pluginSettings}
+  dependencyPackage:
+    action: !org.gsio.kinfer.nativebuild.dependencyPackage
+      moduleRoot: ${module.rootDir}
+      lock: ${module.rootDir}/../native/dependencies.lock.json
+      pipeline: ${module.rootDir}/../scripts/native_bundle.py
+      buildOutput: ${tasks.nativeBuild.action.outputDir}
+      outputDir: ${taskOutputDir}
+      settings: ${pluginSettings}
+  distributionAssembly:
+    action: !org.gsio.kinfer.nativebuild.distributionAssembly
+      moduleRoot: ${module.rootDir}
+      lock: ${module.rootDir}/../native/dependencies.lock.json
+      pipeline: ${module.rootDir}/../scripts/native_bundle.py
+      outputDir: ${taskOutputDir}
+      settings: ${pluginSettings}
+
+# distributionAssembly feeds generated.resources and runs as part of the consumer build.
+generated:
+  resources:
+    - directory: ${tasks.distributionAssembly.action.outputDir}
+
+commands:
+  - nativeBuild
+  - dependencyPackage

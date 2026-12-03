@@ -7,12 +7,9 @@ set(CMAKE_OBJCXX_STANDARD 20)
 set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 
 if(NOT TRITON_HOME)
-  if(DEFINED ENV{TRITON_HOME})
-    set(TRITON_HOME "$ENV{TRITON_HOME}")
-  else()
-    set(TRITON_HOME "$ENV{HOME}/tritonserver")
-  endif()
+  message(FATAL_ERROR "Supply -DTRITON_HOME=<verified SDK>; installation uses CMAKE_INSTALL_PREFIX, not the SDK")
 endif()
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
 
 find_package(nlohmann_json REQUIRED)
 
@@ -63,7 +60,7 @@ add_executable(triton_metal_bench
 
 set_target_properties(triton_metal_bench PROPERTIES
   BUILD_RPATH "${TRITON_HOME}/lib"
-  INSTALL_RPATH "${TRITON_HOME}/lib"
+  INSTALL_RPATH "@loader_path/../lib"
 )
 
 target_compile_options(triton_metal_bench PRIVATE
@@ -83,6 +80,11 @@ target_link_libraries(triton_metal_bench PRIVATE
 )
 
 install(TARGETS triton_metal
-  LIBRARY DESTINATION "${TRITON_HOME}/backends/metal"
-  RUNTIME DESTINATION "${TRITON_HOME}/backends/metal"
+  LIBRARY DESTINATION "backends/metal"
+  RUNTIME DESTINATION "backends/metal"
 )
+
+add_executable(k-infer-probe ../native-probe/metal.mm)
+target_compile_options(k-infer-probe PRIVATE -fobjc-arc)
+target_link_libraries(k-infer-probe PRIVATE "-framework Metal" "-framework Foundation")
+install(TARGETS k-infer-probe RUNTIME DESTINATION bin)

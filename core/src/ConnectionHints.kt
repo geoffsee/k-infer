@@ -23,7 +23,7 @@ object ConnectionHints {
 
             "metal" in lowered || "triton" in lowered ->
                 "Local Metal / Triton backend failed" to
-                    "On Apple Silicon, ensure ~/tritonserver/backends/metal/libtriton_metal.so exists, then restart the server."
+                    "Check model-load progress and /health for the native bundle failure. Use a compatible distribution or explicit TRITON_RUNTIME_DIR."
 
             else ->
                 "Couldn't complete the chat request: ${raw.ifBlank { error::class.simpleName ?: "unknown error" }}" to
@@ -44,7 +44,7 @@ object ConnectionHints {
             !isAppleSilicon ->
                 add("Local Metal inference needs Apple Silicon. Use OpenAI/Groq keys or echo mode on this machine.")
             !hasMetalBackend ->
-                add("Metal backend not found (expected ~/tritonserver/backends/metal/libtriton_metal.so). Cloud keys or echo mode still work.")
+                add("Compatible native bundle/GPU unavailable. Check model-load progress; cloud keys or echo mode still work.")
             !hasModelWeights ->
                 add("No local Triton models configured. Set TRITON_MODEL_REPOSITORY / model name in Settings.")
         }

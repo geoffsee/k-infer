@@ -1,5 +1,8 @@
 # k-infer
 
+## Status
+Experimental
+
 A Kotlin Multiplatform inference runtime and chat application supporting local GPU-accelerated inference through NVIDIA Triton and cloud inference through OpenAI and Groq.
 
 k-infer embeds Triton directly in the server process through JNI, using custom Metal and CUDA backends to execute supported model architectures without requiring a separate Triton server process.

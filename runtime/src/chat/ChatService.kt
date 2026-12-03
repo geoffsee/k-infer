@@ -572,12 +572,11 @@ class ChatService(
                 return@execute
             }
             if (created == null) {
-                builder.error = "Point Settings → Model repository at a Triton model repo " +
-                    "(dirs with config.pbtxt)."
+                builder.error = builder.snapshot("failed").message
                 publish(
                     builder.snapshot(
                         state = "failed",
-                        overrideMessage = "Could not load Metal model from $repo.",
+                        overrideMessage = builder.error ?: "Could not load local model from $repo.",
                         lastLoadMs = builder.elapsedMs(),
                     ),
                 )

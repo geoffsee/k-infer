@@ -28,6 +28,7 @@ Preserve the in-process Kotlin → JavaCPP/JNI → Triton architecture. Do not r
 ```bash
 ./kotlin test -m runtime
 ./kotlin test -m server
+python3 -m unittest discover -s scripts -p 'test_native_*.py'
 ./kotlin check
 ```
 
@@ -42,6 +43,7 @@ TRITON_MODEL_NAME=chat-model \
 ```
 
 Replace `chat-model` with the actual repository directory name. Some tests require embedding or image capability and may skip when the selected model lacks it. Report executed cases and skipped cases separately.
+Native changes also require [relocated fresh-process acceptance](docs/native-distributions.md) with cold/warm/parallel caches and OS-mapped library verification. Keep release input pins and redistribution evidence in `native/dependencies.lock.json`; audited local inputs are development-only. Do not download, publish, or install globally without authorization.
 
 Measure performance changes using the [benchmark methodology](docs/benchmarks.md). For UI changes, run the affected desktop or web client and exercise the behavior.
 

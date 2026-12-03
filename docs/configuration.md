@@ -9,8 +9,10 @@ The server starts with `KInferConfig.fromEnv()`. Embedded callers can pass `KInf
 | `K_INFER_BACKEND` | `auto`; selects backend preference |
 | `TRITON_MODEL_REPOSITORY` | Unset; normal server loading uses absolute `models` relative to the process working directory |
 | `TRITON_MODEL_NAME` | Empty; native loader selects the alphabetically first directory containing `config.pbtxt` |
-| `TRITON_HOME` | `$HOME/tritonserver` for runtime discovery and Metal build; CUDA CMake defaults to `/opt/tritonserver` |
-| `TRITON_BACKEND_DIR` | Optional first candidate for native backend discovery; points to the parent of `metal/` or `cuda/` |
+| `TRITON_RUNTIME_DIR` | Explicit complete native bundle with `manifest.json`; overrides the runtime selected by `TRITON_HOME` |
+| `TRITON_HOME` | Unset; explicit manifest-backed runtime and default `backends/`; CMake requires an explicit SDK input |
+| `TRITON_BACKEND_DIR` | Explicit parent of `metal/` or `cuda/`; requires `TRITON_RUNTIME_DIR` or `TRITON_HOME` |
+| `XDG_CACHE_HOME` | Linux native cache root; defaults to `~/.cache` |
 | `OPENAI_API_KEY` | Unset; enables OpenAI when selected/available |
 | `GROQ_API_KEY` | Unset; enables Groq when selected/available |
 | `K_INFER_MODEL_STORE_CONFIG` | Optional explicit properties file; see [model store](model-store.md) |
@@ -35,16 +37,9 @@ Auto selection is availability-based, not an automatic retry of a failed provide
 
 The runtime cloud models are currently fixed to `gpt-4o-mini` (OpenAI) and `llama-3.1-8b-instant` (Groq). Standalone `Clients.openAi()`/`Clients.groq()` factories accept a model argument.
 
-## Path discovery
+## Native selection and model paths
 
-Native backend directory candidates, in order:
-
-1. `TRITON_BACKEND_DIR`, if set.
-2. `$TRITON_HOME/backends` (or `$HOME/tritonserver/backends`).
-3. `/opt/tritonserver/backends`.
-4. Legacy JavaCPP-preset macOS build directories under `vendor/javacpp-presets/`.
-
-The first candidate containing either `metal/libtriton_metal.so` or `cuda/libtriton_cuda.so` wins. An explicit path is a discovery candidate, not a fail-fast override; invalid candidates can fall through.
+Native runtime selection is `TRITON_RUNTIME_DIR`, then explicit `TRITON_HOME`, then the embedded platform bundle. Explicit paths fail closed; no system SDK or preset-build directories are searched. Runtime overrides must contain a verified manifest, JNI stack, core, dependencies, probe, and backend. A backend-only override requires an explicitly selected runtime. See [native distributions](native-distributions.md) for precedence, cache locations, integrity checks, and build variables.
 
 The standalone native loader tries an explicit model repository, `models`, and `../models`. The normal chat service passes its configured/normalized model root. Set an absolute repository path to avoid working-directory ambiguity.
 

@@ -1,0 +1,10 @@
+product: jvm/amper-plugin
+
+pluginInfo:
+  id: native-distribution
+  settingsClass: org.gsio.kinfer.nativebuild.Settings
+
+settings:
+  jvm:
+    jdk:
+      version: 21

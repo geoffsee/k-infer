@@ -3,5 +3,9 @@ modules:
   - app/shared
   - app/webApp
   - core
+  - plugins/native-distribution
   - runtime
   - server
+
+plugins:
+  - ./plugins/native-distribution

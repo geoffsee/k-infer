@@ -10,11 +10,11 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
 endif()
 
 if(NOT TRITON_HOME)
-  if(DEFINED ENV{TRITON_HOME})
-    set(TRITON_HOME "$ENV{TRITON_HOME}")
-  else()
-    set(TRITON_HOME "/opt/tritonserver")
-  endif()
+  message(FATAL_ERROR "Supply -DTRITON_HOME=<verified SDK>; installation uses CMAKE_INSTALL_PREFIX, not the SDK")
+endif()
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
+if(NOT CMAKE_CUDA_ARCHITECTURES STREQUAL "121")
+  message(FATAL_ERROR "Only the validated GB10/sm_121 variant is supported")
 endif()
 
 find_package(nlohmann_json REQUIRED)
@@ -51,6 +51,10 @@ add_executable(lfm2_check src/lfm2_check.cc)
 target_link_libraries(lfm2_check PRIVATE lfm2_moe_engine)
 
 install(TARGETS triton_cuda
-  LIBRARY DESTINATION "${TRITON_HOME}/backends/cuda"
-  RUNTIME DESTINATION "${TRITON_HOME}/backends/cuda"
+  LIBRARY DESTINATION "backends/cuda"
+  RUNTIME DESTINATION "backends/cuda"
 )
+
+add_executable(k-infer-probe ../native-probe/cuda.cc)
+target_link_libraries(k-infer-probe PRIVATE ${CMAKE_DL_LIBS})
+install(TARGETS k-infer-probe RUNTIME DESTINATION bin)

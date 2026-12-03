@@ -12,7 +12,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.bytedeco.javacpp.BytePointer
 import org.bytedeco.javacpp.IntPointer
-import org.bytedeco.javacpp.Loader
 import org.bytedeco.javacpp.LongPointer
 import org.bytedeco.javacpp.Pointer
 import org.bytedeco.javacpp.PointerPointer
@@ -77,6 +76,13 @@ class TritonMetalService(
         get() = weightInventory.totalBytes
 
     private val logger = LoggerFactory.getLogger(TritonMetalService::class.java)
+
+    private val nativeLoadMs = run {
+        report("provision", "Verifying native bundle and GPU compatibility…", 8)
+        val started = System.nanoTime()
+        NativeRuntime.load(NativeProvisioner.forBackends(backendDirectoryPath))
+        (System.nanoTime() - started) / 1_000_000.0
+    }
 
     private val allocatedBuffers = ConcurrentHashMap<Long, BytePointer>()
     private val server: TRITONSERVER_Server
@@ -168,9 +174,7 @@ class TritonMetalService(
 
     init {
         report("jni", "Loading native Triton bindings…", 12)
-        val tJni0 = System.nanoTime()
-        Loader.load(org.bytedeco.tritonserver.global.tritonserver::class.java)
-        jniLoaderMs = (System.nanoTime() - tJni0) / 1_000_000.0
+        jniLoaderMs = nativeLoadMs
 
         val major = IntPointer(1)
         val minor = IntPointer(1)
@@ -876,26 +880,12 @@ class TritonMetalService(
             )
 
             report("resolve", "Locating local Triton backend for `$resolvedName`…", 8, inventory.totalBytes.takeIf { it > 0L })
-            val tritonHome = System.getenv("TRITON_HOME")?.takeIf { it.isNotBlank() }
-                ?: "${System.getProperty("user.home")}/tritonserver"
-            val backendCandidates = listOfNotNull(
-                explicitBackendDir?.takeIf { it.isNotBlank() }?.let { Path.of(it) },
-                Path.of(tritonHome, "backends"),
-                Path.of("/opt/tritonserver/backends"),
-                Path.of("vendor/javacpp-presets/tritonserver/cppbuild/macosx-arm64/backends"),
-                Path.of("../vendor/javacpp-presets/tritonserver/cppbuild/macosx-arm64/backends"),
-            )
-            val backendDir = backendCandidates.firstOrNull { dir ->
-                LOCAL_BACKEND_LIBRARIES.any { Files.exists(dir.resolve(it)) }
-            } ?: run {
-                report("resolve", "Local Triton backend (libtriton_metal.so or libtriton_cuda.so) not found.", 8)
-                return null
-            }
-
             return try {
+                report("provision", "Verifying native bundle and GPU compatibility…", 8)
+                val installation = NativeProvisioner.shared(explicitBackendDir, retry = true)
                 TritonMetalService(
                     modelRepositoryPath = modelRepo,
-                    backendDirectoryPath = backendDir,
+                    backendDirectoryPath = installation.backends,
                     modelName = resolvedName,
                     weightInventory = inventory,
                     onProgress = onProgress,

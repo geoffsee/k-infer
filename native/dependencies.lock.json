@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "bundleVersion": "0.1.0",
+  "tritonVersion": "2.71.0-1.5.15-LOCAL",
+  "javacppVersion": "1.5.15-SNAPSHOT",
+  "platforms": {
+    "macos-arm64-metal": {
+      "minimumOs": "14.0",
+      "minimumDriver": 0,
+      "gpu": "metal",
+      "releaseApproved": false,
+      "sdk": null,
+      "tools": {},
+      "cmakePrefixes": [],
+      "artifacts": [],
+      "runtimeLoaded": [],
+      "blockers": [
+        "Pin Triton core and JNI reproducible source revisions or official immutable artifacts",
+        "Pin JavaCPP JVM and native artifacts together; SNAPSHOT coordinates alone are not immutable",
+        "Pin complete protobuf/re2/abseil closure and redistribution license/notice evidence",
+        "Validate all Mach-O deployment targets against macOS 14.0; current development core was built on a newer OS"
+      ]
+    },
+    "linux-arm64-cuda-sm121": {
+      "minimumOs": "2.39",
+      "minimumDriver": 13000,
+      "gpu": "sm_121",
+      "releaseApproved": false,
+      "sdk": null,
+      "tools": {},
+      "cmakePrefixes": [],
+      "artifacts": [],
+      "runtimeLoaded": [],
+      "blockers": [
+        "Pin Linux Arm64 Triton SDK/JNI and JavaCPP inputs",
+        "Pin CUDA 13 sm_121 toolchain and cudart redistribution evidence",
+        "Validate glibc 2.39 and packaged libstdc++ symbol versions",
+        "Run clean-host GB10 integration without preinstalled Triton"
+      ]
+    }
+  }
+}

@@ -9,18 +9,18 @@ Run commands from the repository root. k-infer uses the checked-in Kotlin Toolch
 | Echo or cloud server | Network access for toolchain/dependency resolution; provisioned JVM |
 | Desktop client | Desktop environment and the JVM toolchain |
 | Web client | Browser with WebAssembly support |
-| Metal inference | Apple Silicon macOS, Xcode command-line tools, CMake 3.25+, nlohmann-json, native Triton installation |
-| CUDA inference | Linux Arm64, supported NVIDIA GPU and driver, CUDA toolkit, CMake 3.25+, nlohmann-json, native Triton installation |
+| Metal inference | Apple Silicon macOS, Metal device, compatible complete native bundle |
+| CUDA inference | Linux Arm64 GB10/sm_121, compatible NVIDIA driver, complete native bundle |
 
 The validated CUDA development target is GB10 (`sm_121`) with CUDA 13.0 and Triton core 2.71.0. Other GPU/platform combinations are not established by that result.
 
 ## Dependency provisioning limitation
 
-[runtime/module.yaml](../runtime/module.yaml) references `org.bytedeco:tritonserver:2.71.0-1.5.15-LOCAL`, including macOS Arm64 and Linux Arm64 native/redist classifiers. These are locally built JavaCPP artifacts, not a promised public release.
+[runtime/module.yaml](../runtime/module.yaml) references the JVM bindings `org.bytedeco:tritonserver:2.71.0-1.5.15-LOCAL` and JavaCPP `1.5.15-SNAPSHOT`. Native classifier jars are no longer runtime dependencies. These JVM inputs still require local provisioning and are not promised public releases.
 
-Before running even echo-mode builds, provision the main jar and all referenced classifier jars in your local Maven repository (`~/.m2/repository`). Obtain matching artifacts from a trusted build or build them from the corresponding JavaCPP presets and Triton sources. The project does not currently provide a one-command bootstrap for this step. A fresh checkout without these artifacts can fail dependency resolution.
+Before source builds, provision the matching JVM jars in your local Maven repository (`~/.m2/repository`). A fresh checkout without them can fail dependency resolution. Running an already packaged echo/cloud server does not require native tools or Triton installed.
 
-Keep the native Triton core, backend headers/libraries, and JavaCPP bindings compatible. Installing only `libtriton_metal.so` or `libtriton_cuda.so` is not sufficient.
+Use the locked [native distribution pipeline](native-distributions.md) for native inputs, build, packaging, and embedding. Release native bundles are currently blocked by unresolved immutable inputs, ABI and redistribution evidence. Installing only a backend `.so` is insufficient.
 
 ## Start without a model
 
@@ -41,7 +41,7 @@ The server binds to all interfaces. Apply the [security guidance](../SECURITY.md
 
 ## Enable local inference
 
-1. Build and install the [Metal](backends/metal.md) or [CUDA](backends/cuda.md) backend.
+1. Package a complete [Metal](backends/metal.md) or [CUDA](backends/cuda.md) development bundle and embed it through `K_INFER_NATIVE_MODE`, or select it explicitly with `TRITON_RUNTIME_DIR`.
 2. Prepare a [compatible model repository](models.md).
 3. Set the repository and model name explicitly:
 
@@ -75,6 +75,6 @@ Package the desktop app:
 ./scripts/package-desktop.sh
 ```
 
-The script writes a jar and launcher under `build/dist/desktop/`. This is not a standalone distribution of Triton, backend libraries, and model weights.
+The script writes desktop/server jars and a launcher under `build/dist/desktop/`. Set `K_INFER_NATIVE_MODE` and `K_INFER_NATIVE_BUNDLES` to include verified native bundles; the default `none` includes no native files. The server jar embeds selected bundles through the runtime build graph. The desktop launcher selects a relocated native sidecar for its child server. The checkout-based desktop bootstrap is unchanged, and model weights remain external.
 
 Next: [configuration](configuration.md), [API](api.md), or [troubleshooting](troubleshooting.md).

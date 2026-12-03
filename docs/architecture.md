@@ -35,6 +35,9 @@ The desktop app can launch the Ktor server as a separate JVM child. Triton is em
 | `app/webApp` | WebAssembly entry point |
 | `kernels/triton-metal-backend` | Metal LLM engine, experimental image engine, shared tokenizer |
 | `kernels/triton-cuda-backend` | LFM2 MoE CUDA engine and Triton CUDA adapter |
+| `plugins/native-distribution` | Separate build/package tasks and generated-resource assembly |
+| `native/dependencies.lock.json` | Pinned native inputs, ABI baselines, license evidence, release gates |
+| `scripts/native_bundle.py` | Offline build, recursive closure packaging, relocation, audit, acquisition gates |
 
 ## Runtime domains
 
@@ -44,10 +47,12 @@ The desktop app can launch the Ktor server as a separate JVM child. Triton is em
 - `ChatService` owns backend fallback, local-load progress, mutable settings, and bounded per-session chat history.
 - `Client<Req, Res>` is the typed inference port. `Clients` provides remote/custom factories without requiring a runtime. Anthropic is a placeholder, not an implemented backend.
 - `OpenAiCompatService` maps supported `/v1` shapes to runtime operations and stores response objects in memory.
-- `TritonMetalService` owns native server handles and tensor requests. Despite its name, it discovers Metal or CUDA libraries.
+- `NativeProvisioner` selects the host bundle, validates GPU/ABI and overrides, and verifies a locked, atomically promoted cache. `NativeRuntime` disables JavaCPP discovery and loads verified absolute paths before JNI callbacks.
+- `TritonMetalService` owns native server handles and tensor requests. Despite its name, it uses the selected Metal or CUDA bundle.
 - `Meter` observes completed inference. It does not authorize or reroute requests.
 
 Local loading runs asynchronously through resolve, JNI loading, server/model initialization, and warmup stages. The HTTP server can respond while the model is loading. Check model readiness separately.
+See [native distributions](native-distributions.md) for build-graph assembly, cache behavior, and blocked production-input gates.
 
 ## Boundaries and limitations
 

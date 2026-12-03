@@ -6,6 +6,10 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Added
 
+- Locked native build, recursive dependency packaging, relocation/signing, license/hash manifests, and Toolchain distribution assembly.
+- Verified platform-specific runtime provisioning, driver-only GPU probes, private atomic caches, explicit JNI loading, and fresh-process integration checks.
+- Server/desktop distribution selection with macOS, Linux GB10/sm_121, universal, and echo/cloud-only modes.
+
 - Linux Arm64 JavaCPP runtime dependencies and local CUDA backend discovery.
 - First-party CUDA engine for LFM2 MoE ModelOpt NVFP4 checkpoints.
 - S3-compatible model-store configuration and named-profile client creation.
@@ -13,6 +17,10 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 - Apache-2.0 license, contribution guidance, and security policy.
 
 ### Changed
+
+- Removed native Maven classifier dependencies and implicit system/preset Triton discovery. `TRITON_RUNTIME_DIR` and explicit manifest-backed home/backend overrides fail closed.
+- Production native bundle gates remain blocked pending immutable inputs, compatible ABI baselines, redistribution review, and clean-host acceptance.
+- Fixed the stale shared greeting call so desktop/web compilation can be validated.
 
 - Native backend sources live under `kernels/`.
 - Runtime sources are grouped into domain subdirectories without changing package names.

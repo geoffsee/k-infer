@@ -9,7 +9,7 @@ The development target is Linux Arm64 on GB10 (`sm_121`), using CUDA 13.0 and Tr
 - NVIDIA GPU/driver and a CUDA toolkit supporting the target architecture.
 - CMake 3.25+, C/C++ toolchain, and nlohmann-json CMake package.
 - Native Triton headers and `lib/libtritonserver.so`, normally under `/opt/tritonserver`.
-- Matching JavaCPP Linux Arm64 artifacts and the other classifiers referenced by the module; see [installation](../installation.md).
+- Matching JavaCPP Linux Arm64 JNI and JVM artifacts; see [installation](../installation.md). Native classifiers are packaging inputs, not runtime dependencies.
 
 Check the local GPU/toolkit:
 
@@ -28,22 +28,24 @@ After provisioning dependencies:
 export TRITON_HOME=/opt/tritonserver
 cmake -S kernels/triton-cuda-backend -B kernels/triton-cuda-backend/build \
   -DTRITON_HOME="$TRITON_HOME" \
+  -DCMAKE_INSTALL_PREFIX="$PWD/build/native/cuda-stage" \
   -DCMAKE_CUDA_ARCHITECTURES=121
 cmake --build kernels/triton-cuda-backend/build --parallel
 cmake --install kernels/triton-cuda-backend/build
 ```
 
-Install requires write access to `$TRITON_HOME/backends/cuda`. Use an authorized administrator workflow or a writable Triton prefix if `/opt/tritonserver` is protected.
+Installation writes only into the local staging prefix, not the SDK. No administrator install is needed.
 
-The output is `$TRITON_HOME/backends/cuda/libtriton_cuda.so`. The build also produces `lfm2_check`, a reference-comparison diagnostic. CUDA shares the BPE tokenizer source from the neighboring Metal backend directory; keep both source trees.
+The stage contains `backends/cuda/libtriton_cuda.so` and the driver-only `bin/k-infer-probe`. Use the [locked pipeline](../native-distributions.md) to add JNI, the dependency closure, and licenses; this stage alone is not a runtime bundle. The build also produces `lfm2_check`, a reference-comparison diagnostic. CUDA shares the BPE tokenizer source from the neighboring Metal backend directory; keep both source trees.
 
-CMake defaults to architecture 121. Selecting another architecture is a build setting, not proof that the engine works on that GPU.
+CMake accepts only architecture 121 for this variant. Runtime probes reject missing/incompatible drivers and non-sm_121 devices before full extraction.
 
 ## Models and startup
 
 Only compatible `model_type: "lfm2_moe"` ModelOpt NVFP4 checkpoints are supported. See [models](../models.md) for layout and geometry restrictions.
 
 Use the shared chat tensor contract with `backend: "cuda"` in `config.pbtxt`:
+Embed a complete Linux bundle or select one with `TRITON_RUNTIME_DIR`; `/opt/tritonserver` is not searched implicitly.
 
 ```bash
 TRITON_MODEL_REPOSITORY="$HOME/k-infer-models" \
