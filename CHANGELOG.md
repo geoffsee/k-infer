@@ -6,13 +6,15 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Added
 
+- Explicit model-store credential modes (`profile-file`, `environment`, `anonymous`) with no implicit `~/.aws`, provider-chain, or IMDS fallback.
+- On-demand model provisioning from S3-compatible stores: explicit index and versioned manifests, streamed hash-verified downloads, atomic concurrency-safe caching, and offline reuse; remote models are served from the materialized local repository without startup downloads.
 - Locked native build, recursive dependency packaging, relocation/signing, license/hash manifests, and Toolchain distribution assembly.
 - Verified platform-specific runtime provisioning, driver-only GPU probes, private atomic caches, explicit JNI loading, and fresh-process integration checks.
 - Server/desktop distribution selection with macOS, Linux GB10/sm_121, universal, and echo/cloud-only modes.
 
 - Linux Arm64 JavaCPP runtime dependencies and local CUDA backend discovery.
 - First-party CUDA engine for LFM2 MoE ModelOpt NVFP4 checkpoints.
-- S3-compatible model-store configuration and named-profile client creation.
+- S3-compatible model-store configuration.
 - Installation, architecture, configuration, API, model, backend, benchmark, and troubleshooting guides.
 - Apache-2.0 license, contribution guidance, and security policy.
 

@@ -62,6 +62,6 @@ Chat Completions and Responses generation use the selected runtime backend/model
 
 Current streaming transports split completed text into chunks; they are not native token-by-token inference streams.
 
-`ModelStoreConfig` creates an S3 client, but the runtime does not yet download or synchronize checkpoints automatically. Triton loads local files.
+`ModelStoreConfig` selects S3-compatible model storage and an explicit credential mode. On an explicit model load, `ModelProvisioner` materializes a verified, cached artifact from the store and Triton loads the materialized local files; there is no startup download or background sync.
 
 Native code shares the server process. Failures, memory use, and access permissions are not isolated from the JVM. See [security](../SECURITY.md).

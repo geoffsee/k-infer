@@ -17,7 +17,7 @@ Do not expose port 8080 directly to the internet. Restrict access with host/netw
 
 Cloud mode sends prompts and conversation history to OpenAI or Groq. In `auto` mode, cloud credentials can enable cloud fallback when no local service is available. Set `K_INFER_BACKEND=local` or `echo` when cloud fallback is unacceptable.
 
-Store S3 credentials outside the checkout in a named AWS profile. Use HTTPS for remote model-store endpoints and grant only the bucket/prefix permissions required. Never commit credentials or real private infrastructure values.
+Model-store credentials live outside the checkout and are selected explicitly by `credential-mode` in the model-store properties file: an explicit credentials file (`profile-file`), the server process environment (`environment`), or unsigned `anonymous` access for public buckets. There is no fallback between modes and no implicit `~/.aws`, provider-chain, or IMDS access. Use HTTPS for remote model-store endpoints and grant only the bucket/prefix permissions required. Never commit credentials or real private infrastructure values. Model weights are downloaded only on an explicit load request, hash-verified, and cached outside the checkout.
 
 Treat health responses and errors as operational data: they can reveal model names, paths, and backend details. Session history and Responses API objects are held in memory; restart clears them, but the server does not offer a durable retention policy.
 

@@ -19,6 +19,7 @@ data class KInferConfig(
         initialBackend = backend,
         initialModelName = modelName,
         initialModelRepositoryPath = modelRepositoryPath,
+        modelStore = modelStore,
     )
 
     companion object {

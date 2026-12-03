@@ -45,6 +45,9 @@ class ChatService(
     private val sessions = ConcurrentHashMap<String, ArrayDeque<Pair<String, String>>>()
     private val activeJobs = ConcurrentHashMap<String, AtomicReference<Job?>>()
     private val tritonMetal = AtomicReference(initialTritonMetal)
+    /** Remote identity of the loaded service, so a version change invalidates reuse. */
+    private val loadedRemote = AtomicReference<ProvisionedModel?>(null)
+    private val provisioner = ModelProvisioner(config.modelStore, ModelCache(ModelCache.defaultRoot()))
     private val lastModelLoadMs = AtomicReference<Long?>(null)
     private val loadGeneration = AtomicInteger(0)
     private val loadExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -120,7 +123,8 @@ class ChatService(
         val metal = tritonMetal.get()
         val status = metal?.status()
         val load = progressFlow.value
-        val available = config.availableModels()
+        val remote = loadedRemote.get()
+        val available = (config.availableModels() + provisioner.cache.list().map { it.ref }).distinct()
         return ServerHealthResponse(
             mode = backendMode(),
             tritonApiVersion = status?.apiVersion,
@@ -129,6 +133,7 @@ class ChatService(
             modelReady = status?.modelReady ?: (load.state == "ready" && metal != null),
             availableModels = available,
             selectedModel = snap.modelName.takeIf { it.isNotBlank() } ?: metal?.modelName,
+            selectedModelVersion = snap.modelVersion ?: remote?.version,
             modelRepositoryPath = config.modelRoot().toString(),
             preferredBackend = snap.preferredBackend.wireName(),
             hasOpenAiKey = !snap.openAiApiKey.isNullOrBlank(),
@@ -151,9 +156,10 @@ class ChatService(
         val snap = config.apply(request)
         val pathChanged = snap.modelRepositoryPath != previous.modelRepositoryPath
         val modelChanged = snap.modelName != previous.modelName
+        val versionChanged = snap.modelVersion != previous.modelVersion
         val backendChanged = snap.preferredBackend != previous.preferredBackend
         var message: String? = null
-        if (pathChanged || modelChanged || backendChanged) {
+        if (pathChanged || modelChanged || versionChanged || backendChanged) {
             message = requestMetalLoad(
                 modelName = snap.modelName.takeIf { it.isNotBlank() },
                 modelRepositoryPath = snap.modelRepositoryPath,
@@ -164,8 +170,9 @@ class ChatService(
             mode = backendMode(),
             preferredBackend = snap.preferredBackend.wireName(),
             selectedModel = snap.modelName.takeIf { it.isNotBlank() },
+            modelVersion = snap.modelVersion,
             modelRepositoryPath = config.modelRoot().toString(),
-            availableModels = config.availableModels(),
+            availableModels = (config.availableModels() + provisioner.cache.list().map { it.ref }).distinct(),
             hasOpenAiKey = !snap.openAiApiKey.isNullOrBlank(),
             hasGroqKey = !snap.groqApiKey.isNullOrBlank(),
             message = message,
@@ -295,10 +302,14 @@ class ChatService(
 
     fun metalOrNull(): TritonMetalService? = tritonMetal.get()
 
-    fun listModelCapabilities(): List<Pair<String, String>> =
-        config.availableModels().map { name ->
-            name to config.modelCapability(name)
+    fun listModelCapabilities(): List<Pair<String, String>> {
+        val local = config.availableModels().map { it to config.modelCapability(it) }
+        val remote = provisioner.cache.list().map { entry ->
+            "${entry.manifest.modelId}@${entry.manifest.version}" to
+                config.modelCapability(entry.manifest.modelId, entry.repository)
         }
+        return local + remote
+    }
 
     private fun buildChatMlPromptFrom(
         system: String,
@@ -518,6 +529,7 @@ class ChatService(
         if (!wantsMetal(snap)) {
             loadGeneration.incrementAndGet()
             tritonMetal.getAndSet(null)?.close()
+            loadedRemote.set(null)
             publish(
                 ModelLoadProgress(
                     state = "skipped",
@@ -532,11 +544,14 @@ class ChatService(
         val repo = java.nio.file.Path.of(modelRepositoryPath ?: config.modelRoot().toString())
             .toAbsolutePath().normalize().toString()
         val targetName = modelName?.takeIf { it.isNotBlank() }
+        val requestedVersion = snap.modelVersion
         val current = tritonMetal.get()
+        val currentMatchesVersion = requestedVersion == null || loadedRemote.get()?.version == requestedVersion
         if (
             current != null &&
             (targetName == null || current.modelName == targetName) &&
             current.repositoryPath == repo &&
+            currentMatchesVersion &&
             progressFlow.value.state == "ready"
         ) {
             return "Using local model `${current.modelName}` from $repo."
@@ -559,9 +574,42 @@ class ChatService(
             if (generation != loadGeneration.get()) return@execute
             val previous = tritonMetal.getAndSet(null)
             previous?.close()
+            loadedRemote.set(null)
+
+            // Remote provisioning happens in the resolve stage, before Triton sees any path.
+            val provisioned = try {
+                provisioner.provision(
+                    localRepository = java.nio.file.Path.of(repo),
+                    modelName = targetName,
+                    version = requestedVersion,
+                    allowDownload = reason != "startup",
+                    onProgress = { update ->
+                        if (generation == loadGeneration.get()) publish(builder.applyUpdate(update))
+                    },
+                    cancelled = { generation != loadGeneration.get() },
+                )
+            } catch (t: Throwable) {
+                if (generation == loadGeneration.get()) {
+                    builder.error = t.message ?: "Model provisioning failed."
+                    publish(
+                        builder.snapshot(
+                            state = "failed",
+                            overrideMessage = builder.error,
+                            lastLoadMs = builder.elapsedMs(),
+                        ),
+                    )
+                }
+                return@execute
+            }
+            if (provisioned != null) {
+                if (generation != loadGeneration.get()) return@execute
+                loadedRemote.set(provisioned)
+            }
+            val effectiveRepo = (provisioned?.repository ?: java.nio.file.Path.of(repo)).toAbsolutePath().toString()
+            val effectiveName = provisioned?.modelName ?: targetName
             val created = TritonMetalService.tryCreateFromEnvironment(
-                explicitModelRepo = repo,
-                modelName = targetName,
+                explicitModelRepo = effectiveRepo,
+                modelName = effectiveName,
                 onProgress = TritonLoadProgress { update ->
                     if (generation != loadGeneration.get()) return@TritonLoadProgress
                     publish(builder.applyUpdate(update).copy(modelName = targetName ?: builder.snapshot("loading").modelName))
@@ -650,6 +698,7 @@ class ChatService(
         sessions.keys.forEach { stopGeneration(it) }
         loadExecutor.shutdownNow()
         tritonMetal.getAndSet(null)?.close()
+        loadedRemote.set(null)
         cloud.close()
     }
 

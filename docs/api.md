@@ -81,7 +81,7 @@ The Metal path is an experimental procedural implementation, not validated full 
 | GET | `/health` | Backend mode, model/load state, settings hints, latest metrics |
 | GET | `/model/load/stream` | JSON-line model-load progress, not SSE |
 | POST | `/model/load/cancel` | Cancel local load |
-| POST | `/settings` | Process-wide settings update; see [configuration](configuration.md) |
+| POST | `/settings` | Process-wide settings update; accepts optional `modelVersion` for model-store artifacts; see [configuration](configuration.md) |
 | POST | `/chat` | `{"sessionId":"demo","message":"Hello"}` → reply/metrics/mode |
 | POST | `/chat/stream` | Same request; JSON-line status/token/metrics/done/error events |
 | DELETE | `/sessions/{id}` | Clear in-memory session history |

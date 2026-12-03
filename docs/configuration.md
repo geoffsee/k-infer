@@ -9,6 +9,8 @@ The server starts with `KInferConfig.fromEnv()`. Embedded callers can pass `KInf
 | `K_INFER_BACKEND` | `auto`; selects backend preference |
 | `TRITON_MODEL_REPOSITORY` | Unset; normal server loading uses absolute `models` relative to the process working directory |
 | `TRITON_MODEL_NAME` | Empty; native loader selects the alphabetically first directory containing `config.pbtxt` |
+| `TRITON_MODEL_VERSION` | Empty; selects a version of a model-store artifact for on-demand provisioning |
+| `K_INFER_MODEL_CACHE` | Absolute model cache root override; see [model store](model-store.md) |
 | `TRITON_RUNTIME_DIR` | Explicit complete native bundle with `manifest.json`; overrides the runtime selected by `TRITON_HOME` |
 | `TRITON_HOME` | Unset; explicit manifest-backed runtime and default `backends/`; CMake requires an explicit SDK input |
 | `TRITON_BACKEND_DIR` | Explicit parent of `metal/` or `cuda/`; requires `TRITON_RUNTIME_DIR` or `TRITON_HOME` |
@@ -56,6 +58,7 @@ Replace the path and model name before running. Changes affect the whole server 
 - Environment values initialize the server; explicit `KInferConfig` values initialize embedded use.
 - Later `/settings` values override the existing in-memory state.
 - Omitted/null fields retain existing state. Blank model names and paths do not clear them.
+- `modelVersion` selects a versioned model-store artifact (see [model store](model-store.md)); changing it reloads the local model from the materialized cache.
 - Nonblank keys replace existing keys after trimming. `clearOpenAiKey`/`clearGroqKey` take precedence over replacement keys.
 - Settings are lost on restart. `/health` reports key-presence booleans rather than key values.
 

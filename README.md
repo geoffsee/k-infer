@@ -16,7 +16,7 @@ k-infer embeds Triton directly in the server process through JNI, using custom M
 - Streaming generation and inference performance metrics.
 - Local model selection and configuration.
 - Cloud inference and zero-configuration echo fallback.
-- S3-compatible model-store access.
+- S3-compatible model store with explicit credentials, verified on-demand model downloads, and offline cache reuse.
 
 ## Quick start
 

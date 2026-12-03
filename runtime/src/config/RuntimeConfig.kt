@@ -41,6 +41,9 @@ class RuntimeConfig(
     initialBackend: PreferredBackend = PreferredBackend.parse(System.getenv("K_INFER_BACKEND")),
     initialModelName: String = System.getenv("TRITON_MODEL_NAME").orEmpty(),
     initialModelRepositoryPath: String? = System.getenv("TRITON_MODEL_REPOSITORY"),
+    initialModelVersion: String? = System.getenv("TRITON_MODEL_VERSION"),
+    /** Immutable model-store configuration; remote provisioning reads it but /settings cannot replace it. */
+    val modelStore: ModelStoreConfig? = null,
 ) {
     private val state = AtomicReference(
         State(
@@ -49,6 +52,7 @@ class RuntimeConfig(
             preferredBackend = initialBackend,
             modelName = initialModelName,
             modelRepositoryPath = initialModelRepositoryPath?.takeIf { it.isNotBlank() },
+            modelVersion = initialModelVersion?.takeIf { it.isNotBlank() },
         )
     )
 
@@ -61,6 +65,7 @@ class RuntimeConfig(
         val preferredBackend: PreferredBackend,
         val modelName: String,
         val modelRepositoryPath: String?,
+        val modelVersion: String? = null,
     )
 
     fun snapshot(): State = state.get()
@@ -88,6 +93,7 @@ class RuntimeConfig(
                 modelName = request.modelName?.takeIf { it.isNotBlank() } ?: current.modelName,
                 modelRepositoryPath = request.modelRepositoryPath?.trim()?.takeIf { it.isNotEmpty() }
                     ?: current.modelRepositoryPath,
+                modelVersion = request.modelVersion?.trim()?.takeIf { it.isNotEmpty() } ?: current.modelVersion,
             )
         }
         return snapshot()
