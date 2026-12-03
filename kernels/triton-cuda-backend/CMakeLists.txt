@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 3.25)
+project(triton_cuda_backend LANGUAGES C CXX CUDA)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_STANDARD 20)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+  set(CMAKE_CUDA_ARCHITECTURES 121)
+endif()
+
+if(NOT TRITON_HOME)
+  if(DEFINED ENV{TRITON_HOME})
+    set(TRITON_HOME "$ENV{TRITON_HOME}")
+  else()
+    set(TRITON_HOME "/opt/tritonserver")
+  endif()
+endif()
+
+find_package(nlohmann_json REQUIRED)
+find_package(CUDAToolkit REQUIRED)
+
+# The BPE tokenizer is shared with the Metal backend.
+set(SHARED_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../triton-metal-backend/src")
+
+add_library(lfm2_moe_engine STATIC
+  src/lfm2_moe_engine.cu
+  "${SHARED_SRC}/bpe_tokenizer.cc"
+)
+set_target_properties(lfm2_moe_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(lfm2_moe_engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SHARED_SRC}")
+target_compile_options(lfm2_moe_engine PRIVATE
+  $<$<COMPILE_LANGUAGE:CUDA>:-O3 --use_fast_math -lineinfo>
+  $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wextra -Wno-unused-parameter>
+)
+target_link_libraries(lfm2_moe_engine PUBLIC nlohmann_json::nlohmann_json CUDA::cudart)
+
+add_library(triton_cuda SHARED src/triton_cuda_backend.cc)
+# Triton loads backends named libtriton_<backend>.so.
+set_target_properties(triton_cuda PROPERTIES
+  PREFIX "lib"
+  OUTPUT_NAME "triton_cuda"
+  INSTALL_RPATH "$ORIGIN;$ORIGIN/../../lib"
+)
+target_compile_definitions(triton_cuda PRIVATE _COMPILING_TRITONBACKEND=1)
+target_compile_options(triton_cuda PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter)
+target_include_directories(triton_cuda PRIVATE "${TRITON_HOME}/include" "${TRITON_HOME}/include/triton/core")
+target_link_libraries(triton_cuda PRIVATE lfm2_moe_engine "${TRITON_HOME}/lib/libtritonserver.so")
+
+add_executable(lfm2_check src/lfm2_check.cc)
+target_link_libraries(lfm2_check PRIVATE lfm2_moe_engine)
+
+install(TARGETS triton_cuda
+  LIBRARY DESTINATION "${TRITON_HOME}/backends/cuda"
+  RUNTIME DESTINATION "${TRITON_HOME}/backends/cuda"
+)

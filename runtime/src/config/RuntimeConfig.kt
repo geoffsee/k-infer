@@ -6,6 +6,9 @@ import java.util.concurrent.atomic.AtomicReference
 import org.gsio.kkt.GenerationMetrics
 import org.gsio.kkt.RuntimeSettingsRequest
 
+/** In-process Triton backends, relative to a Triton backend directory: Metal on macOS, CUDA on Linux. */
+internal val LOCAL_BACKEND_LIBRARIES = listOf("metal/libtriton_metal.so", "cuda/libtriton_cuda.so")
+
 enum class PreferredBackend {
     Auto,
     TritonMetal,
@@ -140,11 +143,12 @@ class RuntimeConfig(
     fun hasMetalBackend(): Boolean {
         val tritonHome = System.getenv("TRITON_HOME")?.takeIf { it.isNotBlank() }
             ?: "${System.getProperty("user.home")}/tritonserver"
-        val candidates = listOf(
-            Path.of(tritonHome, "backends/metal/libtriton_metal.so"),
-            Path.of("vendor/javacpp-presets/tritonserver/cppbuild/macosx-arm64/backends/metal/libtriton_metal.so"),
+        val backendDirs = listOf(
+            Path.of(tritonHome, "backends"),
+            Path.of("/opt/tritonserver/backends"),
+            Path.of("vendor/javacpp-presets/tritonserver/cppbuild/macosx-arm64/backends"),
         )
-        return candidates.any { Files.isRegularFile(it) }
+        return backendDirs.any { dir -> LOCAL_BACKEND_LIBRARIES.any { Files.isRegularFile(dir.resolve(it)) } }
     }
 
     fun isAppleSilicon(): Boolean {

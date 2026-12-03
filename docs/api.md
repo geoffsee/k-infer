@@ -1,0 +1,94 @@
+# API
+
+Base URL: `http://localhost:8080`. The server accepts JSON and does not enforce bearer authentication. It implements a subset of OpenAI-compatible APIs, not the entire OpenAI contract.
+
+## OpenAI-compatible routes
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| GET | `/v1/models` | Discovered model IDs with a nonstandard `capability` hint |
+| GET | `/v1/models/{id}` | Model metadata; 404 for unknown IDs |
+| POST | `/v1/chat/completions` | Text chat; optional SSE transport |
+| POST | `/v1/responses` | Text input and optional SSE transport |
+| GET | `/v1/responses/{id}` | In-memory response lookup; 404 if missing |
+| POST | `/v1/embeddings` | Local embedding output when available |
+| POST | `/v1/images/generations` | Experimental Metal image output |
+
+Realtime, tools/function calling, audio, file uploads, image edits, and complete multimodal chat support are not implemented.
+
+## Chat Completions
+
+```bash
+curl -fsS http://localhost:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":128,"temperature":0}'
+```
+
+Messages require string `content` and at least one nonblank user turn. The runtime uses the first system message and user/assistant history. Use plain text, not OpenAI multimodal content arrays.
+
+The response contains `id`, `object`, `created`, `model`, `choices`, and `usage`. The implementation emits one choice and reports `finish_reason: "stop"` even when a token limit ended generation.
+
+- Token limit precedence: `max_tokens` → `max_completion_tokens` → 96.
+- Temperature defaults to 0.2 for local generation.
+- `top_p`, `n`, `stop`, `user`, and message `name` are accepted fields but do not implement their full OpenAI semantics.
+- Cloud calls currently use a fixed temperature of 0.2 and do not forward API token limits.
+- `model` affects the response label but does not switch the selected chat checkpoint or runtime cloud model. Select local chat models via `/settings`.
+
+For SSE, add `"stream":true` and use `curl -N`. Chat events use `data: <JSON>` blocks and end with `data: [DONE]`. The role chunk can arrive before inference; content chunks are sent after the full reply is generated. This is not token-level streaming.
+
+## Responses
+
+```bash
+curl -fsS http://localhost:8080/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{"input":"Say hello.","instructions":"Be concise.","max_output_tokens":128}'
+```
+
+`input` accepts a text string or supported message-style JSON. `instructions` supplies a system message. `previous_response_id` adds only that stored response's assistant text, not a reconstructed complete conversation.
+
+Responses are kept in process memory and disappear on restart. Streaming emits `response.created`, `response.output_text.delta`, and `response.completed` only after generation completes. `max_output_tokens` defaults to 96.
+
+## Embeddings
+
+```bash
+curl -fsS http://localhost:8080/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"input":["Hello","World"],"encoding_format":"float"}'
+```
+
+Requires a loaded local service and a compatible `EMBEDDING` output. Returns float arrays. `dimensions` and `encoding_format` do not change output shape/encoding; base64 embedding output is not implemented. Token arrays are coerced to text, not treated as pretokenized input.
+
+The request's `model` labels the response; this path embeds with the selected service rather than switching models. Unavailable or failed local embeddings return 501.
+
+## Images
+
+```bash
+curl -fsS http://localhost:8080/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"image-model","prompt":"A mountain at sunrise","size":"512x512"}'
+```
+
+Use an installed image model ID. The request model is passed to Triton for image inference. Without a model ID, the API prefers a discovered image model, then the selected service model.
+
+Returns one base64-encoded PNG in `data[0].b64_json`. `n`, `quality`, `style`, and `response_format` do not alter the current implementation. Width/height are clamped to 64–1024; malformed sizes fall back to 512×512. Generation uses four steps and a prompt-derived seed.
+
+The Metal path is an experimental procedural implementation, not validated full FLUX checkpoint inference. CUDA image tasks are unsupported. Missing/failed image inference returns 501.
+
+## App and management routes
+
+| Method | Path | Contract |
+| --- | --- | --- |
+| GET | `/health` | Backend mode, model/load state, settings hints, latest metrics |
+| GET | `/model/load/stream` | JSON-line model-load progress, not SSE |
+| POST | `/model/load/cancel` | Cancel local load |
+| POST | `/settings` | Process-wide settings update; see [configuration](configuration.md) |
+| POST | `/chat` | `{"sessionId":"demo","message":"Hello"}` → reply/metrics/mode |
+| POST | `/chat/stream` | Same request; JSON-line status/token/metrics/done/error events |
+| DELETE | `/sessions/{id}` | Clear in-memory session history |
+| POST | `/sessions/{id}/stop` | Request generation stop for a session |
+
+The app chat routes retain at most 12 history entries per session. Chat Completions are stateless; callers provide history. JSON-line streams use `application/json` in the current server.
+
+`/v1` errors generally use `{"error":{"message":"...","type":"invalid_request_error"}}`, with optional `param`/`code`. Request failures commonly return 400; model/response lookups return 404; unavailable embedding/image operations return 501. Errors after streaming headers are sent need not behave like ordinary JSON errors.
+
+Source of truth: [routes](../server/src/Application.kt), [wire models](../core/src/OpenAiCompatModels.kt), and [API adapter](../runtime/src/openai/OpenAiCompatService.kt). Read [security](../SECURITY.md) before exposing management routes.

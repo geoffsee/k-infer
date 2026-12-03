@@ -1,0 +1,62 @@
+# Architecture
+
+k-infer embeds Triton in the JVM server through JavaCPP/JNI. Custom first-party backends run the supported engines on Metal or CUDA. No separate Triton server process or Docker container is required for this inference path.
+
+## Runtime flow
+
+```text
+Desktop client / WebAssembly client / HTTP caller
+                    |
+              Ktor server
+                    |
+              KInferRuntime
+          ChatService + API adapter
+             /             \
+     JavaCPP / JNI       Cloud HTTP client
+           |             OpenAI / Groq
+     Triton C API
+           |
+   Metal or CUDA backend
+           |
+      Local checkpoint
+```
+
+The desktop app can launch the Ktor server as a separate JVM child. Triton is embedded inside that server process, not inside the desktop UI.
+
+## Modules
+
+| Module/path | Owns |
+| --- | --- |
+| `core` | Shared request/response contracts and connection hints |
+| `runtime` | Inference lifecycle, backend selection, sessions, clients, metering, model configuration |
+| `server` | Ktor HTTP routing, JSON serialization, and SSE/JSON-line transport |
+| `app/shared` | Compose UI, HTTP chat client, and model-load UI state |
+| `app/desktopApp` | Desktop entry point and server bootstrap |
+| `app/webApp` | WebAssembly entry point |
+| `kernels/triton-metal-backend` | Metal LLM engine, experimental image engine, shared tokenizer |
+| `kernels/triton-cuda-backend` | LFM2 MoE CUDA engine and Triton CUDA adapter |
+
+## Runtime domains
+
+`runtime/src/` groups files into `chat`, `clients`, `config`, `lifecycle`, `metrics`, `models`, `openai`, and `triton`. These are source directories, not separate modules or Kotlin packages. Runtime types retain `org.gsio.kkt.runtime`.
+
+- `KInferRuntime.start()` creates the process-scoped service and typed client; `close()` releases it.
+- `ChatService` owns backend fallback, local-load progress, mutable settings, and bounded per-session chat history.
+- `Client<Req, Res>` is the typed inference port. `Clients` provides remote/custom factories without requiring a runtime. Anthropic is a placeholder, not an implemented backend.
+- `OpenAiCompatService` maps supported `/v1` shapes to runtime operations and stores response objects in memory.
+- `TritonMetalService` owns native server handles and tensor requests. Despite its name, it discovers Metal or CUDA libraries.
+- `Meter` observes completed inference. It does not authorize or reroute requests.
+
+Local loading runs asynchronously through resolve, JNI loading, server/model initialization, and warmup stages. The HTTP server can respond while the model is loading. Check model readiness separately.
+
+## Boundaries and limitations
+
+`config.pbtxt` selects `backend: "metal"` or `"cuda"` for each model. The runtime's legacy `triton-metal` preference and labels do not mean CUDA needs a separate service.
+
+Chat Completions and Responses generation use the selected runtime backend/model. The request's `model` field does not switch the loaded chat checkpoint. Image requests pass an explicit inference model name. See [API limitations](api.md).
+
+Current streaming transports split completed text into chunks; they are not native token-by-token inference streams.
+
+`ModelStoreConfig` creates an S3 client, but the runtime does not yet download or synchronize checkpoints automatically. Triton loads local files.
+
+Native code shares the server process. Failures, memory use, and access permissions are not isolated from the JVM. See [security](../SECURITY.md).

@@ -10,6 +10,8 @@ data class KInferConfig(
     val modelRepositoryPath: String? = null,
     val openAiApiKey: String? = null,
     val groqApiKey: String? = null,
+    /** Null until a model store config file exists. */
+    val modelStore: ModelStoreConfig? = null,
 ) {
     fun toRuntimeConfig(): RuntimeConfig = RuntimeConfig(
         initialOpenAiKey = openAiApiKey,
@@ -26,6 +28,7 @@ data class KInferConfig(
             modelRepositoryPath = System.getenv("TRITON_MODEL_REPOSITORY"),
             openAiApiKey = System.getenv("OPENAI_API_KEY"),
             groqApiKey = System.getenv("GROQ_API_KEY"),
+            modelStore = ModelStoreConfig.fromEnv(),
         )
     }
 }

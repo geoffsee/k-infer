@@ -11,6 +11,8 @@ captures
 xcuserdata
 .env.secrets
 models/
+!runtime/src/models/
+!runtime/src/models/*.kt
 vendor/triton-metal-backend/build/
 /vendor/javacpp-presets/
 .idea/

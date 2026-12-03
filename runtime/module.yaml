@@ -7,16 +7,21 @@ repositories:
 
 dependencies:
   - //core
+  - $libs.aws.s3: exported
   - $ktor.client.core
   - $ktor.client.cio
   - $ktor.client.contentNegotiation
   - $ktor.serialization.kotlinx.json
   - $libs.logback.classic
   - $libs.javacpp
+  # JavaCPP picks the native jar matching the host, so both platforms stay on the classpath.
   - org.bytedeco:javacpp:1.5.15-SNAPSHOT:macosx-arm64
+  - org.bytedeco:javacpp:1.5.15-SNAPSHOT:linux-arm64
   - $libs.tritonserver
   - org.bytedeco:tritonserver:2.71.0-1.5.15-LOCAL:macosx-arm64
   - org.bytedeco:tritonserver:2.71.0-1.5.15-LOCAL:macosx-arm64-redist
+  - org.bytedeco:tritonserver:2.71.0-1.5.15-LOCAL:linux-arm64
+  - org.bytedeco:tritonserver:2.71.0-1.5.15-LOCAL:linux-arm64-redist
 
 settings:
   ktor: enabled

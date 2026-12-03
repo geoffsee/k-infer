@@ -875,19 +875,20 @@ class TritonMetalService(
                 totalBytes = inventory.totalBytes.takeIf { it > 0L },
             )
 
-            report("resolve", "Locating Metal backend for `$resolvedName`…", 8, inventory.totalBytes.takeIf { it > 0L })
+            report("resolve", "Locating local Triton backend for `$resolvedName`…", 8, inventory.totalBytes.takeIf { it > 0L })
             val tritonHome = System.getenv("TRITON_HOME")?.takeIf { it.isNotBlank() }
                 ?: "${System.getProperty("user.home")}/tritonserver"
             val backendCandidates = listOfNotNull(
                 explicitBackendDir?.takeIf { it.isNotBlank() }?.let { Path.of(it) },
                 Path.of(tritonHome, "backends"),
+                Path.of("/opt/tritonserver/backends"),
                 Path.of("vendor/javacpp-presets/tritonserver/cppbuild/macosx-arm64/backends"),
                 Path.of("../vendor/javacpp-presets/tritonserver/cppbuild/macosx-arm64/backends"),
             )
-            val backendDir = backendCandidates.firstOrNull {
-                Files.exists(it.resolve("metal/libtriton_metal.so"))
+            val backendDir = backendCandidates.firstOrNull { dir ->
+                LOCAL_BACKEND_LIBRARIES.any { Files.exists(dir.resolve(it)) }
             } ?: run {
-                report("resolve", "Metal backend (libtriton_metal.so) not found.", 8)
+                report("resolve", "Local Triton backend (libtriton_metal.so or libtriton_cuda.so) not found.", 8)
                 return null
             }
 
@@ -996,6 +997,7 @@ private class ServerLoadTracker(
             when {
                 "tokenizer" in lower -> bumpTo(45, "tokenizer")
                 "backend" in lower && "metal" in lower -> bumpTo(40, "Metal backend")
+                "backend" in lower && "cuda" in lower -> bumpTo(40, "CUDA backend")
                 "successfully loaded" in lower || "model load" in lower -> bumpTo(80, null)
                 modelName.lowercase() in lower && ("load" in lower || "model" in lower) -> bumpTo(50, null)
             }
