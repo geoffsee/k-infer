@@ -1,10 +1,10 @@
 package org.gsio.kkt.runtime
 
+import org.gsio.kkt.ModelLoadProgress
+import org.gsio.kkt.ModelLoadStage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
-import org.gsio.kkt.ModelLoadProgress
-import org.gsio.kkt.ModelLoadStage
 
 data class TritonLoadUpdate(
     val stage: String,
@@ -25,7 +25,10 @@ object ModelWeightInventory {
         val files: Map<String, Long>,
     )
 
-    fun scan(modelRepo: Path, modelName: String): Inventory {
+    fun scan(
+        modelRepo: Path,
+        modelName: String,
+    ): Inventory {
         val versionDir = modelRepo.resolve(modelName).resolve("1")
         if (!Files.isDirectory(versionDir)) {
             return Inventory(0L, emptyMap())
@@ -68,19 +71,22 @@ object ModelWeightInventory {
 class ModelLoadProgressBuilder(
     private val modelName: String? = null,
 ) {
-    private val stageOrder = listOf(
-        "resolve" to "Resolve repository",
-        "jni" to "Load native bindings",
-        "options" to "Configure Triton",
-        "server" to "Load weights",
-        "model_ready" to "Check readiness",
-        "warmup" to "Warm up inference",
-        "done" to "Ready",
-    )
+    private val stageOrder =
+        listOf(
+            "resolve" to "Resolve repository",
+            "jni" to "Load native bindings",
+            "options" to "Configure Triton",
+            "server" to "Load weights",
+            "model_ready" to "Check readiness",
+            "warmup" to "Warm up inference",
+            "done" to "Ready",
+        )
 
-    private val stages = stageOrder.map { (id, label) ->
-        ModelLoadStage(id = id, label = label, state = "pending")
-    }.toMutableList()
+    private val stages =
+        stageOrder
+            .map { (id, label) ->
+                ModelLoadStage(id = id, label = label, state = "pending")
+            }.toMutableList()
 
     private val stageStartedAt = ConcurrentHashMap<String, Long>()
     private val loadStartedAt = System.currentTimeMillis()
@@ -131,11 +137,12 @@ class ModelLoadProgressBuilder(
             bytesLoaded = bytesLoaded,
             etaMs = if (state == "loading") etaMs else null,
             stages = stages.toList(),
-            lastLoadMs = lastLoadMs ?: if (state == "ready") {
-                System.currentTimeMillis() - loadStartedAt
-            } else {
-                null
-            },
+            lastLoadMs =
+                lastLoadMs ?: if (state == "ready") {
+                    System.currentTimeMillis() - loadStartedAt
+                } else {
+                    null
+                },
         )
     }
 
@@ -164,10 +171,11 @@ class ModelLoadProgressBuilder(
         val idx = stages.indexOfFirst { it.id == stageId }
         if (idx < 0) return
         val started = stageStartedAt[stageId]
-        stages[idx] = stages[idx].copy(
-            state = "done",
-            durationMs = started?.let { System.currentTimeMillis() - it },
-        )
+        stages[idx] =
+            stages[idx].copy(
+                state = "done",
+                durationMs = started?.let { System.currentTimeMillis() - it },
+            )
         for (i in idx + 1 until stages.size) {
             if (stages[i].state == "pending") {
                 stages[i] = stages[i].copy(state = "skipped")
@@ -176,14 +184,16 @@ class ModelLoadProgressBuilder(
     }
 
     private fun markFailed(stageId: String) {
-        val idx = stages.indexOfFirst { it.id == stageId }.takeIf { it >= 0 }
-            ?: stages.indexOfFirst { it.state == "active" }.takeIf { it >= 0 }
-            ?: return
+        val idx =
+            stages.indexOfFirst { it.id == stageId }.takeIf { it >= 0 }
+                ?: stages.indexOfFirst { it.state == "active" }.takeIf { it >= 0 }
+                ?: return
         val started = stageStartedAt[stages[idx].id]
-        stages[idx] = stages[idx].copy(
-            state = "failed",
-            durationMs = started?.let { System.currentTimeMillis() - it },
-        )
+        stages[idx] =
+            stages[idx].copy(
+                state = "failed",
+                durationMs = started?.let { System.currentTimeMillis() - it },
+            )
     }
 
     private fun estimateEta(): Long? {

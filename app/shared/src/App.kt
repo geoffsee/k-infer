@@ -65,15 +65,27 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
                 lastMetrics = h.lastMetrics ?: lastMetrics
                 val load = h.modelLoad
                 liveLoad = load
-                statusNote = when (load?.state) {
-                    "loading" -> load.message ?: "Loading model…"
-                    "failed", "cancelled" -> listOfNotNull(load.message, load.error).joinToString(" — ")
-                    "ready" -> buildString {
-                        append(h.setupHints.firstOrNull() ?: "Backend: ${h.mode}")
-                        (h.lastModelLoadMs ?: load.lastLoadMs)?.let { append(" · last load ${it}ms") }
+                statusNote =
+                    when (load?.state) {
+                        "loading" -> {
+                            load.message ?: "Loading model…"
+                        }
+
+                        "failed", "cancelled" -> {
+                            listOfNotNull(load.message, load.error).joinToString(" — ")
+                        }
+
+                        "ready" -> {
+                            buildString {
+                                append(h.setupHints.firstOrNull() ?: "Backend: ${h.mode}")
+                                (h.lastModelLoadMs ?: load.lastLoadMs)?.let { append(" · last load ${it}ms") }
+                            }
+                        }
+
+                        else -> {
+                            h.setupHints.firstOrNull() ?: "Backend: ${h.mode}"
+                        }
                     }
-                    else -> h.setupHints.firstOrNull() ?: "Backend: ${h.mode}"
-                }
                 if (load?.state == "loading" && !wasLoading) {
                     loadStreamEpoch += 1
                 }
@@ -119,13 +131,14 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
             scope.launch {
                 runCatching { chatClient.stop(sessionId) }
                 sending = false
-                messages = messages.mapIndexed { index, message ->
-                    if (index == messages.lastIndex && message.streaming) {
-                        message.copy(streaming = false, text = message.text.ifBlank { "(stopped)" })
-                    } else {
-                        message
+                messages =
+                    messages.mapIndexed { index, message ->
+                        if (index == messages.lastIndex && message.streaming) {
+                            message.copy(streaming = false, text = message.text.ifBlank { "(stopped)" })
+                        } else {
+                            message
+                        }
                     }
-                }
             }
         }
 
@@ -137,66 +150,76 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
                 ChatMessage(ChatRole.Assistant, "", streaming = true)
             sending = true
             streamJob?.cancel()
-            streamJob = scope.launch {
-                var assembled = ""
-                var hint: String? = null
-                try {
-                    chatClient.stream(sessionId, text).collect { event ->
-                        when (event.type) {
-                            "status" -> {
-                                statusNote = "Backend: ${event.mode ?: health?.mode ?: "…"}"
-                            }
-                            "token" -> {
-                                assembled += event.text.orEmpty()
-                                messages = messages.dropLast(1) + ChatMessage(
-                                    role = ChatRole.Assistant,
-                                    text = assembled,
-                                    streaming = true,
-                                )
-                            }
-                            "metrics" -> {
-                                lastMetrics = event.metrics
-                                messages = messages.dropLast(1) + ChatMessage(
-                                    role = ChatRole.Assistant,
-                                    text = assembled,
-                                    streaming = true,
-                                    metrics = event.metrics,
-                                )
-                            }
-                            "error" -> {
-                                assembled = event.message ?: assembled.ifBlank { "Request failed" }
-                                hint = event.hint
-                                messages = messages.dropLast(1) + ChatMessage(
-                                    role = ChatRole.Assistant,
-                                    text = assembled,
-                                    streaming = false,
-                                    errorHint = hint,
-                                )
-                            }
-                            "done" -> {
-                                messages = messages.dropLast(1) + ChatMessage(
-                                    role = ChatRole.Assistant,
-                                    text = assembled.ifBlank { "(empty reply)" },
-                                    streaming = false,
-                                    metrics = lastMetrics,
-                                    errorHint = hint,
-                                )
+            streamJob =
+                scope.launch {
+                    var assembled = ""
+                    var hint: String? = null
+                    try {
+                        chatClient.stream(sessionId, text).collect { event ->
+                            when (event.type) {
+                                "status" -> {
+                                    statusNote = "Backend: ${event.mode ?: health?.mode ?: "…"}"
+                                }
+
+                                "token" -> {
+                                    assembled += event.text.orEmpty()
+                                    messages = messages.dropLast(1) +
+                                        ChatMessage(
+                                            role = ChatRole.Assistant,
+                                            text = assembled,
+                                            streaming = true,
+                                        )
+                                }
+
+                                "metrics" -> {
+                                    lastMetrics = event.metrics
+                                    messages = messages.dropLast(1) +
+                                        ChatMessage(
+                                            role = ChatRole.Assistant,
+                                            text = assembled,
+                                            streaming = true,
+                                            metrics = event.metrics,
+                                        )
+                                }
+
+                                "error" -> {
+                                    assembled = event.message ?: assembled.ifBlank { "Request failed" }
+                                    hint = event.hint
+                                    messages = messages.dropLast(1) +
+                                        ChatMessage(
+                                            role = ChatRole.Assistant,
+                                            text = assembled,
+                                            streaming = false,
+                                            errorHint = hint,
+                                        )
+                                }
+
+                                "done" -> {
+                                    messages = messages.dropLast(1) +
+                                        ChatMessage(
+                                            role = ChatRole.Assistant,
+                                            text = assembled.ifBlank { "(empty reply)" },
+                                            streaming = false,
+                                            metrics = lastMetrics,
+                                            errorHint = hint,
+                                        )
+                                }
                             }
                         }
+                    } finally {
+                        sending = false
+                        streamJob = null
+                        refreshHealth()
                     }
-                } finally {
-                    sending = false
-                    streamJob = null
-                    refreshHealth()
                 }
-            }
         }
 
         Column(
-            modifier = Modifier
-                .background(MaterialTheme.colorScheme.background)
-                .fillMaxSize()
-                .padding(16.dp),
+            modifier =
+                Modifier
+                    .background(MaterialTheme.colorScheme.background)
+                    .fillMaxSize()
+                    .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -320,12 +343,13 @@ private fun StatusStrip(
             )
             if (health != null) {
                 Text(
-                    text = buildString {
-                        append("keys: ")
-                        append(if (health.hasOpenAiKey) "openai " else "")
-                        append(if (health.hasGroqKey) "groq" else "")
-                        if (!health.hasOpenAiKey && !health.hasGroqKey) append("none")
-                    }.trim(),
+                    text =
+                        buildString {
+                            append("keys: ")
+                            append(if (health.hasOpenAiKey) "openai " else "")
+                            append(if (health.hasGroqKey) "groq" else "")
+                            if (!health.hasOpenAiKey && !health.hasGroqKey) append("none")
+                        }.trim(),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -352,12 +376,13 @@ private fun StatusStrip(
             ModelLoadInlineProgress(progress = liveLoad, onCancel = onCancelLoad)
         } else if (metrics != null) {
             Text(
-                text = buildString {
-                    metrics.ttftMs?.let { append("TTFT ${it.toInt()}ms  ") }
-                    metrics.outputTokensPerSec?.let { append("${formatRate(it)} tok/s  ") }
-                    metrics.generatedTokens?.let { append("${it} gen  ") }
-                    metrics.totalMs?.let { append("total ${it.toInt()}ms") }
-                }.trim(),
+                text =
+                    buildString {
+                        metrics.ttftMs?.let { append("TTFT ${it.toInt()}ms  ") }
+                        metrics.outputTokensPerSec?.let { append("${formatRate(it)} tok/s  ") }
+                        metrics.generatedTokens?.let { append("$it gen  ") }
+                        metrics.totalMs?.let { append("total ${it.toInt()}ms") }
+                    }.trim(),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -373,26 +398,28 @@ private fun MessageBubble(message: ChatMessage) {
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
         Column(
-            modifier = Modifier
-                .background(
-                    color = if (mine) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                )
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier =
+                Modifier
+                    .background(
+                        color =
+                            if (mine) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                    ).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             SelectionContainer {
                 Text(
                     text = message.text.ifBlank { if (message.streaming) "…" else "" },
-                    color = if (mine) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    },
+                    color =
+                        if (mine) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
                 )
             }
             message.errorHint?.let {
@@ -478,8 +505,9 @@ private fun SettingsDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    text = "Repository is a Triton model repo (e.g. ./models or a folder of Qwen/Llama dirs). " +
-                        "Keys stay in the running server only.",
+                    text =
+                        "Repository is a Triton model repo (e.g. ./models or a folder of Qwen/Llama dirs). " +
+                            "Keys stay in the running server only.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 error?.let {

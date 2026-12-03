@@ -1,11 +1,10 @@
 package org.gsio.kkt.runtime
 
+import org.gsio.kkt.GenerationMetrics
+import org.gsio.kkt.RuntimeSettingsRequest
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference
-import org.gsio.kkt.GenerationMetrics
-import org.gsio.kkt.RuntimeSettingsRequest
-
 
 enum class PreferredBackend {
     Auto,
@@ -16,23 +15,25 @@ enum class PreferredBackend {
     ;
 
     companion object {
-        fun parse(raw: String?): PreferredBackend = when (raw?.trim()?.lowercase()) {
-            null, "", "auto" -> Auto
-            "triton-metal", "metal", "local" -> TritonMetal
-            "openai" -> OpenAI
-            "groq" -> Groq
-            "echo" -> Echo
-            else -> Auto
-        }
+        fun parse(raw: String?): PreferredBackend =
+            when (raw?.trim()?.lowercase()) {
+                null, "", "auto" -> Auto
+                "triton-metal", "metal", "local" -> TritonMetal
+                "openai" -> OpenAI
+                "groq" -> Groq
+                "echo" -> Echo
+                else -> Auto
+            }
     }
 
-    fun wireName(): String = when (this) {
-        Auto -> "auto"
-        TritonMetal -> "triton-metal"
-        OpenAI -> "openai"
-        Groq -> "groq"
-        Echo -> "echo"
-    }
+    fun wireName(): String =
+        when (this) {
+            Auto -> "auto"
+            TritonMetal -> "triton-metal"
+            OpenAI -> "openai"
+            Groq -> "groq"
+            Echo -> "echo"
+        }
 }
 
 class RuntimeConfig(
@@ -45,16 +46,17 @@ class RuntimeConfig(
     /** Immutable model-store configuration; remote provisioning reads it but /settings cannot replace it. */
     val modelStore: ModelStoreConfig? = null,
 ) {
-    private val state = AtomicReference(
-        State(
-            openAiApiKey = initialOpenAiKey?.takeIf { it.isNotBlank() },
-            groqApiKey = initialGroqKey?.takeIf { it.isNotBlank() },
-            preferredBackend = initialBackend,
-            modelName = initialModelName,
-            modelRepositoryPath = initialModelRepositoryPath?.takeIf { it.isNotBlank() },
-            modelVersion = initialModelVersion?.takeIf { it.isNotBlank() },
+    private val state =
+        AtomicReference(
+            State(
+                openAiApiKey = initialOpenAiKey?.takeIf { it.isNotBlank() },
+                groqApiKey = initialGroqKey?.takeIf { it.isNotBlank() },
+                preferredBackend = initialBackend,
+                modelName = initialModelName,
+                modelRepositoryPath = initialModelRepositoryPath?.takeIf { it.isNotBlank() },
+                modelVersion = initialModelVersion?.takeIf { it.isNotBlank() },
+            ),
         )
-    )
 
     @Volatile
     var lastMetrics: GenerationMetrics? = null
@@ -78,21 +80,25 @@ class RuntimeConfig(
     fun apply(request: RuntimeSettingsRequest): State {
         state.updateAndGet { current ->
             current.copy(
-                openAiApiKey = when {
-                    request.clearOpenAiKey -> null
-                    !request.openAiApiKey.isNullOrBlank() -> request.openAiApiKey!!.trim()
-                    else -> current.openAiApiKey
-                },
-                groqApiKey = when {
-                    request.clearGroqKey -> null
-                    !request.groqApiKey.isNullOrBlank() -> request.groqApiKey!!.trim()
-                    else -> current.groqApiKey
-                },
-                preferredBackend = request.preferredBackend?.let(PreferredBackend::parse)
-                    ?: current.preferredBackend,
+                openAiApiKey =
+                    when {
+                        request.clearOpenAiKey -> null
+                        !request.openAiApiKey.isNullOrBlank() -> request.openAiApiKey!!.trim()
+                        else -> current.openAiApiKey
+                    },
+                groqApiKey =
+                    when {
+                        request.clearGroqKey -> null
+                        !request.groqApiKey.isNullOrBlank() -> request.groqApiKey!!.trim()
+                        else -> current.groqApiKey
+                    },
+                preferredBackend =
+                    request.preferredBackend?.let(PreferredBackend::parse)
+                        ?: current.preferredBackend,
                 modelName = request.modelName?.takeIf { it.isNotBlank() } ?: current.modelName,
-                modelRepositoryPath = request.modelRepositoryPath?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: current.modelRepositoryPath,
+                modelRepositoryPath =
+                    request.modelRepositoryPath?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: current.modelRepositoryPath,
                 modelVersion = request.modelVersion?.trim()?.takeIf { it.isNotEmpty() } ?: current.modelVersion,
             )
         }
@@ -102,7 +108,8 @@ class RuntimeConfig(
     fun availableModels(modelRoot: Path = modelRoot()): List<String> {
         if (!Files.isDirectory(modelRoot)) return emptyList()
         return Files.list(modelRoot).use { stream ->
-            stream.filter { Files.isDirectory(it) && Files.isRegularFile(it.resolve("config.pbtxt")) }
+            stream
+                .filter { Files.isDirectory(it) && Files.isRegularFile(it.resolve("config.pbtxt")) }
                 .map { it.fileName.toString() }
                 .sorted()
                 .toList()
@@ -110,18 +117,22 @@ class RuntimeConfig(
     }
 
     /** Infer OpenAI capability from `parameters { key: "task" … }` in config.pbtxt. */
-    fun modelCapability(modelName: String, modelRoot: Path = modelRoot()): String {
+    fun modelCapability(
+        modelName: String,
+        modelRoot: Path = modelRoot(),
+    ): String {
         val configPath = modelRoot.resolve(modelName).resolve("config.pbtxt")
         if (!Files.isRegularFile(configPath)) return "chat"
         return try {
             val text = Files.readString(configPath)
-            val taskMatch = Regex(
-                """parameters\s*\{[^}]*key:\s*"task"[^}]*string_value:\s*"([^"]+)"""",
-                RegexOption.DOT_MATCHES_ALL,
-            ).find(text)
-                ?: Regex(
-                    """key:\s*"task"\s*value:\s*\{\s*string_value:\s*"([^"]+)"""",
+            val taskMatch =
+                Regex(
+                    """parameters\s*\{[^}]*key:\s*"task"[^}]*string_value:\s*"([^"]+)"""",
+                    RegexOption.DOT_MATCHES_ALL,
                 ).find(text)
+                    ?: Regex(
+                        """key:\s*"task"\s*value:\s*\{\s*string_value:\s*"([^"]+)"""",
+                    ).find(text)
             when (taskMatch?.groupValues?.getOrNull(1)?.lowercase()) {
                 "embed", "embedding", "embeddings" -> "embed"
                 "image", "images", "diffusion" -> "image"
@@ -132,7 +143,10 @@ class RuntimeConfig(
         }
     }
 
-    fun hasModelWeights(modelName: String = snapshot().modelName, modelRoot: Path = modelRoot()): Boolean {
+    fun hasModelWeights(
+        modelName: String = snapshot().modelName,
+        modelRoot: Path = modelRoot(),
+    ): Boolean {
         val versionDir = modelRoot.resolve(modelName).resolve("1")
         if (!Files.isDirectory(versionDir)) return false
         if (Files.isRegularFile(versionDir.resolve("tokenizer.json"))) {

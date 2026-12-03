@@ -12,7 +12,6 @@ class KInferRuntime private constructor(
     val client: OpenAiClient,
     private val openAiCompat: OpenAiCompatService,
 ) : AutoCloseable {
-
     /** OpenAI-compatible /v1 helpers (models, chat, responses, embeddings, images). */
     fun openAiCompat(): OpenAiCompatService = openAiCompat
 
@@ -27,12 +26,13 @@ class KInferRuntime private constructor(
             initialTritonMetal: TritonMetalService? = null,
             startMetalAsync: Boolean = initialTritonMetal == null,
         ): KInferRuntime {
-            val chat = ChatService(
-                config = config.toRuntimeConfig(),
-                initialTritonMetal = initialTritonMetal,
-                meter = meter,
-                startMetalAsync = startMetalAsync,
-            )
+            val chat =
+                ChatService(
+                    config = config.toRuntimeConfig(),
+                    initialTritonMetal = initialTritonMetal,
+                    meter = meter,
+                    startMetalAsync = startMetalAsync,
+                )
             val client = HybridOpenAiClient(chat)
             return KInferRuntime(
                 chat = chat,

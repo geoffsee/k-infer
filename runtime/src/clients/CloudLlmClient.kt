@@ -20,13 +20,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 class CloudLlmClient(
-    private val http: HttpClient = HttpClient(CIO) {
-        install(ContentNegotiation) {
-            json(Json { ignoreUnknownKeys = true })
-        }
-    },
+    private val http: HttpClient =
+        HttpClient(CIO) {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+        },
 ) : AutoCloseable {
-
     suspend fun complete(
         baseUrl: String,
         apiKey: String,
@@ -34,40 +34,50 @@ class CloudLlmClient(
         systemPrompt: String,
         history: List<Pair<String, String>>,
         userMessage: String,
-    ): String = withContext(Dispatchers.IO) {
-        val messages = buildList {
-            add(ChatMsg(role = "system", content = systemPrompt))
-            history.forEach { (role, text) -> add(ChatMsg(role = role, content = text)) }
-            add(ChatMsg(role = "user", content = userMessage))
+    ): String =
+        withContext(Dispatchers.IO) {
+            val messages =
+                buildList {
+                    add(ChatMsg(role = "system", content = systemPrompt))
+                    history.forEach { (role, text) -> add(ChatMsg(role = role, content = text)) }
+                    add(ChatMsg(role = "user", content = userMessage))
+                }
+            val response =
+                http
+                    .post("$baseUrl/chat/completions") {
+                        header("Authorization", "Bearer $apiKey")
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            ChatCompletionRequest(
+                                model = model,
+                                messages = messages,
+                                temperature = 0.2,
+                                stream = false,
+                            ),
+                        )
+                    }.body<ChatCompletionResponse>()
+            response.choices
+                .firstOrNull()
+                ?.message
+                ?.content
+                ?.trim()
+                .orEmpty()
+                .ifBlank { error("Cloud provider returned an empty reply") }
         }
-        val response = http.post("$baseUrl/chat/completions") {
-            header("Authorization", "Bearer $apiKey")
-            contentType(ContentType.Application.Json)
-            setBody(
-                ChatCompletionRequest(
-                    model = model,
-                    messages = messages,
-                    temperature = 0.2,
-                    stream = false,
-                ),
-            )
-        }.body<ChatCompletionResponse>()
-        response.choices.firstOrNull()?.message?.content?.trim().orEmpty()
-            .ifBlank { error("Cloud provider returned an empty reply") }
-    }
 
     fun streamTokens(
         text: String,
         chunkSize: Int = 12,
-    ): Flow<String> = flow {
-        if (text.isEmpty()) return@flow
-        var i = 0
-        while (i < text.length) {
-            val end = minOf(i + chunkSize, text.length)
-            emit(text.substring(i, end))
-            i = end
-        }
-    }.flowOn(Dispatchers.Default)
+    ): Flow<String> =
+        flow {
+            if (text.isEmpty()) return@flow
+            var i = 0
+            while (i < text.length) {
+                val end = minOf(i + chunkSize, text.length)
+                emit(text.substring(i, end))
+                i = end
+            }
+        }.flowOn(Dispatchers.Default)
 
     override fun close() {
         http.close()

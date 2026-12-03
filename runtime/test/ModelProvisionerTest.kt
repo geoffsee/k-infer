@@ -18,8 +18,10 @@ class ModelProvisionerTest {
 
     private val anonymous = ModelStoreConfig("http://store.example:9000", "us-east-1", "models", CredentialMode.Anonymous)
 
-    private fun provisioner(configured: ModelStoreConfig? = anonymous, open: (ModelStoreConfig) -> ModelArtifactStore = { store }) =
-        ModelProvisioner(configured, cache, open)
+    private fun provisioner(
+        configured: ModelStoreConfig? = anonymous,
+        open: (ModelStoreConfig) -> ModelArtifactStore = { store },
+    ) = ModelProvisioner(configured, cache, open)
 
     private fun localRepository(): Path = Files.createTempDirectory("local-repo")
 
@@ -45,9 +47,10 @@ class ModelProvisionerTest {
         val other = ArtifactFixture(Files.createTempDirectory("fixture2"))
         val absent = LocalStore(other, other.manifestBytes())
         val config = ModelStoreConfig("http://store.example:9000", "us-east-1", "models", CredentialMode.Anonymous)
-        val error = assertFailsWith<IllegalArgumentException> {
-            provisioner(configured = config, open = { absent }).provision(localRepository(), "ghost", null, allowDownload = true)
-        }
+        val error =
+            assertFailsWith<IllegalArgumentException> {
+                provisioner(configured = config, open = { absent }).provision(localRepository(), "ghost", null, allowDownload = true)
+            }
         assertTrue("not in the model-store index" in error.message.orEmpty(), error.message)
     }
 
@@ -76,9 +79,10 @@ class ModelProvisionerTest {
 
     @Test
     fun unversionedUncachedWithStoreRequiresExplicitLoadAtStartup() {
-        val error = assertFailsWith<IllegalStateException> {
-            provisioner().provision(localRepository(), "tiny", null, allowDownload = false)
-        }
+        val error =
+            assertFailsWith<IllegalStateException> {
+                provisioner().provision(localRepository(), "tiny", null, allowDownload = false)
+            }
         assertTrue("/settings" in error.message.orEmpty(), error.message)
     }
 
@@ -87,16 +91,18 @@ class ModelProvisionerTest {
         val first = provisioner().provision(localRepository(), "tiny", null, allowDownload = true)!!
         assertEquals("1.0.0", first.version)
         // Offline unversioned load now resolves through the recorded default without the store.
-        val offline = provisioner(configured = null, open = { error("store must not be opened") })
-            .provision(localRepository(), "tiny", null, allowDownload = false)!!
+        val offline =
+            provisioner(configured = null, open = { error("store must not be opened") })
+                .provision(localRepository(), "tiny", null, allowDownload = false)!!
         assertEquals(first.manifestHash, offline.manifestHash)
     }
 
     @Test
     fun startupLoadDoesNotDownloadUncachedModels() {
-        val error = assertFailsWith<IllegalStateException> {
-            provisioner().provision(localRepository(), "tiny", "1.0.0", allowDownload = false)
-        }
+        val error =
+            assertFailsWith<IllegalStateException> {
+                provisioner().provision(localRepository(), "tiny", "1.0.0", allowDownload = false)
+            }
         assertTrue("/settings" in error.message.orEmpty(), error.message)
     }
 }

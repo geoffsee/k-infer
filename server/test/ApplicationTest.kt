@@ -36,81 +36,89 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class ApplicationTest {
+    @Test
+    fun testRoot() =
+        testApplication {
+            application {
+                module(echoRuntime())
+            }
+            val response = client.get("/")
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertTrue(response.bodyAsText().contains("Chat server is running."))
+        }
 
     @Test
-    fun testRoot() = testApplication {
-        application {
-            module(echoRuntime())
+    fun testChatEchoesWithoutApiKey() =
+        testApplication {
+            application {
+                module(echoRuntime())
+            }
+            val response =
+                chatClient().post("/chat") {
+                    contentType(ContentType.Application.Json)
+                    setBody(ChatRequest(sessionId = "s1", message = "hello"))
+                }
+            assertEquals(HttpStatusCode.OK, response.status)
+            val body = response.body<ChatResponse>()
+            assertEquals("(echo) You said: hello", body.reply)
+            assertEquals("echo", body.mode)
         }
-        val response = client.get("/")
-        assertEquals(HttpStatusCode.OK, response.status)
-        assertTrue(response.bodyAsText().contains("Chat server is running."))
-    }
 
     @Test
-    fun testChatEchoesWithoutApiKey() = testApplication {
-        application {
-            module(echoRuntime())
+    fun testBlankMessageIsRejected() =
+        testApplication {
+            application {
+                module(echoRuntime())
+            }
+            val response =
+                chatClient().post("/chat") {
+                    contentType(ContentType.Application.Json)
+                    setBody(ChatRequest(sessionId = "s1", message = "   "))
+                }
+            assertEquals(HttpStatusCode.BadRequest, response.status)
         }
-        val response = chatClient().post("/chat") {
-            contentType(ContentType.Application.Json)
-            setBody(ChatRequest(sessionId = "s1", message = "hello"))
-        }
-        assertEquals(HttpStatusCode.OK, response.status)
-        val body = response.body<ChatResponse>()
-        assertEquals("(echo) You said: hello", body.reply)
-        assertEquals("echo", body.mode)
-    }
 
     @Test
-    fun testBlankMessageIsRejected() = testApplication {
-        application {
-            module(echoRuntime())
+    fun testHealthReportsHints() =
+        testApplication {
+            application {
+                module(echoRuntime())
+            }
+            val health = chatClient().get("/health").body<ServerHealthResponse>()
+            assertEquals("echo", health.mode)
+            assertTrue(health.setupHints.isNotEmpty())
+            assertNotNull(health.modelLoad)
+            assertEquals("idle", health.modelLoad!!.state)
         }
-        val response = chatClient().post("/chat") {
-            contentType(ContentType.Application.Json)
-            setBody(ChatRequest(sessionId = "s1", message = "   "))
-        }
-        assertEquals(HttpStatusCode.BadRequest, response.status)
-    }
 
     @Test
-    fun testHealthReportsHints() = testApplication {
-        application {
-            module(echoRuntime())
+    fun testModelLoadStreamEmitsTerminalForEcho() =
+        testApplication {
+            application {
+                module(echoRuntime())
+            }
+            val response = client.get("/model/load/stream")
+            assertEquals(HttpStatusCode.OK, response.status)
+            val lines = response.bodyAsText().lines().filter { it.isNotBlank() }
+            assertTrue(lines.isNotEmpty())
+            val progress =
+                Json { ignoreUnknownKeys = true }
+                    .decodeFromString(ModelLoadProgress.serializer(), lines.first())
+            assertEquals("idle", progress.state)
         }
-        val health = chatClient().get("/health").body<ServerHealthResponse>()
-        assertEquals("echo", health.mode)
-        assertTrue(health.setupHints.isNotEmpty())
-        assertNotNull(health.modelLoad)
-        assertEquals("idle", health.modelLoad!!.state)
-    }
 
     @Test
-    fun testModelLoadStreamEmitsTerminalForEcho() = testApplication {
-        application {
-            module(echoRuntime())
+    fun testCancelLoadWhenIdleIsNoOp() =
+        testApplication {
+            application {
+                module(echoRuntime())
+            }
+            val response = chatClient().post("/model/load/cancel")
+            assertEquals(HttpStatusCode.OK, response.status)
+            val body = response.body<CancelLoadResponse>()
+            assertFalse(body.cancelled)
+            assertEquals("idle", body.modelLoad.state)
         }
-        val response = client.get("/model/load/stream")
-        assertEquals(HttpStatusCode.OK, response.status)
-        val lines = response.bodyAsText().lines().filter { it.isNotBlank() }
-        assertTrue(lines.isNotEmpty())
-        val progress = Json { ignoreUnknownKeys = true }
-            .decodeFromString(ModelLoadProgress.serializer(), lines.first())
-        assertEquals("idle", progress.state)
-    }
-
-    @Test
-    fun testCancelLoadWhenIdleIsNoOp() = testApplication {
-        application {
-            module(echoRuntime())
-        }
-        val response = chatClient().post("/model/load/cancel")
-        assertEquals(HttpStatusCode.OK, response.status)
-        val body = response.body<CancelLoadResponse>()
-        assertFalse(body.cancelled)
-        assertEquals("idle", body.modelLoad.state)
-    }
 
     @Test
     fun testHealthReportsReadyModelLoad() {
@@ -138,7 +146,6 @@ class ApplicationTest {
             return
         }
         testApplication {
-
             application {
                 module(metalRuntime(triton))
             }
@@ -149,15 +156,16 @@ class ApplicationTest {
             assertEquals(true, health.serverReady)
             assertEquals(true, health.modelReady)
 
-            val response = chatClient().post("/chat") {
-                contentType(ContentType.Application.Json)
-                setBody(
-                    ChatRequest(
-                        sessionId = "metal-session",
-                        message = "What is the capital of France? Answer in one short sentence.",
-                    ),
-                )
-            }
+            val response =
+                chatClient().post("/chat") {
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        ChatRequest(
+                            sessionId = "metal-session",
+                            message = "What is the capital of France? Answer in one short sentence.",
+                        ),
+                    )
+                }
             assertEquals(HttpStatusCode.OK, response.status)
             val chatResponse = response.body<ChatResponse>()
             assertTrue(
@@ -165,12 +173,13 @@ class ApplicationTest {
                 "Expected Metal model reply to mention Paris, got: ${chatResponse.reply}",
             )
 
-            val detailed = triton.generateWithMetrics(
-                promptOrChatMl = "What is the capital of France? Answer in one short sentence.",
-                maxTokens = 32,
-                temperature = 0.0f,
-                includeMetrics = true,
-            )
+            val detailed =
+                triton.generateWithMetrics(
+                    promptOrChatMl = "What is the capital of France? Answer in one short sentence.",
+                    maxTokens = 32,
+                    temperature = 0.0f,
+                    includeMetrics = true,
+                )
             assertNotNull(detailed.metricsJson)
             assertTrue(detailed.metricsJson!!.contains("\"ttft_ms\""))
             assertTrue(detailed.metricsJson!!.contains("\"output_tokens_per_sec\""))
@@ -182,99 +191,122 @@ class ApplicationTest {
     }
 
     @Test
-    fun testOpenAiListModelsEcho() = testApplication {
-        application { module(echoRuntime()) }
-        val response = chatClient().get("/v1/models")
-        assertEquals(HttpStatusCode.OK, response.status)
-        val body = response.body<OpenAiModelList>()
-        assertTrue(body.data.any { it.id == "echo" && it.capability == "chat" })
-    }
+    fun testOpenAiListModelsEcho() =
+        testApplication {
+            application { module(echoRuntime()) }
+            val response = chatClient().get("/v1/models")
+            assertEquals(HttpStatusCode.OK, response.status)
+            val body = response.body<OpenAiModelList>()
+            assertTrue(body.data.any { it.id == "echo" && it.capability == "chat" })
+        }
 
     @Test
-    fun testOpenAiChatCompletionsEcho() = testApplication {
-        application { module(echoRuntime()) }
-        val response = chatClient().post("/v1/chat/completions") {
-            contentType(ContentType.Application.Json)
-            setBody(
-                OpenAiChatCompletionRequest(
-                    model = "echo",
-                    messages = listOf(OpenAiChatMessage(role = "user", content = "hello")),
-                ),
+    fun testOpenAiChatCompletionsEcho() =
+        testApplication {
+            application { module(echoRuntime()) }
+            val response =
+                chatClient().post("/v1/chat/completions") {
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        OpenAiChatCompletionRequest(
+                            model = "echo",
+                            messages = listOf(OpenAiChatMessage(role = "user", content = "hello")),
+                        ),
+                    )
+                }
+            assertEquals(HttpStatusCode.OK, response.status)
+            val body = response.body<OpenAiChatCompletionResponse>()
+            assertEquals(
+                "(echo) You said: hello",
+                body.choices
+                    .first()
+                    .message.content,
             )
+            assertEquals("chat.completion", body.`object`)
+            assertNotNull(body.usage)
         }
-        assertEquals(HttpStatusCode.OK, response.status)
-        val body = response.body<OpenAiChatCompletionResponse>()
-        assertEquals("(echo) You said: hello", body.choices.first().message.content)
-        assertEquals("chat.completion", body.`object`)
-        assertNotNull(body.usage)
-    }
 
     @Test
-    fun testOpenAiChatCompletionsStreamEcho() = testApplication {
-        application { module(echoRuntime()) }
-        val response = client.post("/v1/chat/completions") {
-            contentType(ContentType.Application.Json)
-            setBody(
-                """{"model":"echo","stream":true,"messages":[{"role":"user","content":"hi"}]}""",
+    fun testOpenAiChatCompletionsStreamEcho() =
+        testApplication {
+            application { module(echoRuntime()) }
+            val response =
+                client.post("/v1/chat/completions") {
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """{"model":"echo","stream":true,"messages":[{"role":"user","content":"hi"}]}""",
+                    )
+                }
+            assertEquals(HttpStatusCode.OK, response.status)
+            val text = response.bodyAsText()
+            assertTrue(text.contains("data: "))
+            assertTrue(text.contains("[DONE]"))
+            assertTrue(text.contains("chat.completion.chunk") || text.contains("\"delta\""))
+        }
+
+    @Test
+    fun testOpenAiResponsesEcho() =
+        testApplication {
+            application { module(echoRuntime()) }
+            val create =
+                chatClient().post("/v1/responses") {
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        OpenAiResponsesRequest(
+                            model = "echo",
+                            input = JsonPrimitive("ping"),
+                        ),
+                    )
+                }
+            assertEquals(HttpStatusCode.OK, create.status)
+            val body = create.body<OpenAiResponseObject>()
+            assertEquals("completed", body.status)
+            assertTrue(
+                body.output
+                    .first()
+                    .content
+                    .first()
+                    .text
+                    .contains("ping"),
             )
+
+            val fetched = chatClient().get("/v1/responses/${body.id}")
+            assertEquals(HttpStatusCode.OK, fetched.status)
+            assertEquals(body.id, fetched.body<OpenAiResponseObject>().id)
         }
-        assertEquals(HttpStatusCode.OK, response.status)
-        val text = response.bodyAsText()
-        assertTrue(text.contains("data: "))
-        assertTrue(text.contains("[DONE]"))
-        assertTrue(text.contains("chat.completion.chunk") || text.contains("\"delta\""))
-    }
 
     @Test
-    fun testOpenAiResponsesEcho() = testApplication {
-        application { module(echoRuntime()) }
-        val create = chatClient().post("/v1/responses") {
-            contentType(ContentType.Application.Json)
-            setBody(
-                OpenAiResponsesRequest(
-                    model = "echo",
-                    input = JsonPrimitive("ping"),
-                ),
-            )
+    fun testOpenAiEmbeddingsWithoutMetalReturns501() =
+        testApplication {
+            application { module(echoRuntime()) }
+            val response =
+                chatClient().post("/v1/embeddings") {
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        OpenAiEmbeddingsRequest(
+                            model = "echo",
+                            input = JsonPrimitive("hello"),
+                        ),
+                    )
+                }
+            assertEquals(HttpStatusCode.NotImplemented, response.status)
+            val err = response.body<OpenAiErrorResponse>()
+            assertEquals("embeddings_unavailable", err.error.code)
         }
-        assertEquals(HttpStatusCode.OK, create.status)
-        val body = create.body<OpenAiResponseObject>()
-        assertEquals("completed", body.status)
-        assertTrue(body.output.first().content.first().text.contains("ping"))
-
-        val fetched = chatClient().get("/v1/responses/${body.id}")
-        assertEquals(HttpStatusCode.OK, fetched.status)
-        assertEquals(body.id, fetched.body<OpenAiResponseObject>().id)
-    }
 
     @Test
-    fun testOpenAiEmbeddingsWithoutMetalReturns501() = testApplication {
-        application { module(echoRuntime()) }
-        val response = chatClient().post("/v1/embeddings") {
-            contentType(ContentType.Application.Json)
-            setBody(
-                OpenAiEmbeddingsRequest(
-                    model = "echo",
-                    input = JsonPrimitive("hello"),
-                ),
-            )
+    fun testOpenAiImagesWithoutMetalReturns501() =
+        testApplication {
+            application { module(echoRuntime()) }
+            val response =
+                chatClient().post("/v1/images/generations") {
+                    contentType(ContentType.Application.Json)
+                    setBody(OpenAiImagesRequest(prompt = "a red cube", size = "256x256"))
+                }
+            assertEquals(HttpStatusCode.NotImplemented, response.status)
+            val err = response.body<OpenAiErrorResponse>()
+            assertEquals("images_unavailable", err.error.code)
         }
-        assertEquals(HttpStatusCode.NotImplemented, response.status)
-        val err = response.body<OpenAiErrorResponse>()
-        assertEquals("embeddings_unavailable", err.error.code)
-    }
-
-    @Test
-    fun testOpenAiImagesWithoutMetalReturns501() = testApplication {
-        application { module(echoRuntime()) }
-        val response = chatClient().post("/v1/images/generations") {
-            contentType(ContentType.Application.Json)
-            setBody(OpenAiImagesRequest(prompt = "a red cube", size = "256x256"))
-        }
-        assertEquals(HttpStatusCode.NotImplemented, response.status)
-        val err = response.body<OpenAiErrorResponse>()
-        assertEquals("images_unavailable", err.error.code)
-    }
 
     @Test
     fun testOpenAiMetalChatCompletions() {
@@ -287,26 +319,32 @@ class ApplicationTest {
             application {
                 module(metalRuntime(triton))
             }
-            val response = chatClient().post("/v1/chat/completions") {
-                contentType(ContentType.Application.Json)
-                setBody(
-                    OpenAiChatCompletionRequest(
-                        model = triton.modelName,
-                        messages = listOf(
-                            OpenAiChatMessage(
-                                role = "user",
-                                content = "What is the capital of France? Answer in one short sentence.",
-                            ),
+            val response =
+                chatClient().post("/v1/chat/completions") {
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        OpenAiChatCompletionRequest(
+                            model = triton.modelName,
+                            messages =
+                                listOf(
+                                    OpenAiChatMessage(
+                                        role = "user",
+                                        content = "What is the capital of France? Answer in one short sentence.",
+                                    ),
+                                ),
+                            maxTokens = 32,
+                            temperature = 0.0,
                         ),
-                        maxTokens = 32,
-                        temperature = 0.0,
-                    ),
-                )
-            }
+                    )
+                }
             assertEquals(HttpStatusCode.OK, response.status)
             val body = response.body<OpenAiChatCompletionResponse>()
             assertTrue(
-                body.choices.first().message.content.orEmpty().contains("Paris", ignoreCase = true),
+                body.choices
+                    .first()
+                    .message.content
+                    .orEmpty()
+                    .contains("Paris", ignoreCase = true),
                 "Expected Paris in OpenAI chat reply, got: ${body.choices.first().message.content}",
             )
         }
@@ -323,15 +361,16 @@ class ApplicationTest {
             application {
                 module(metalRuntime(triton))
             }
-            val response = chatClient().post("/v1/embeddings") {
-                contentType(ContentType.Application.Json)
-                setBody(
-                    OpenAiEmbeddingsRequest(
-                        model = triton.modelName,
-                        input = JsonPrimitive("hello world"),
-                    ),
-                )
-            }
+            val response =
+                chatClient().post("/v1/embeddings") {
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        OpenAiEmbeddingsRequest(
+                            model = triton.modelName,
+                            input = JsonPrimitive("hello world"),
+                        ),
+                    )
+                }
             if (response.status == HttpStatusCode.NotImplemented) {
                 println(
                     "SKIP openai metal embeddings: model config lacks EMBEDDING output " +
@@ -341,7 +380,12 @@ class ApplicationTest {
             }
             assertEquals(HttpStatusCode.OK, response.status)
             val body = response.body<org.gsio.kkt.OpenAiEmbeddingsResponse>()
-            assertTrue(body.data.first().embedding.isNotEmpty())
+            assertTrue(
+                body.data
+                    .first()
+                    .embedding
+                    .isNotEmpty(),
+            )
         }
     }
 
@@ -356,16 +400,17 @@ class ApplicationTest {
             application {
                 module(metalRuntime(triton))
             }
-            val response = chatClient().post("/v1/images/generations") {
-                contentType(ContentType.Application.Json)
-                setBody(
-                    OpenAiImagesRequest(
-                        model = triton.modelName,
-                        prompt = "a blue square",
-                        size = "128x128",
-                    ),
-                )
-            }
+            val response =
+                chatClient().post("/v1/images/generations") {
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        OpenAiImagesRequest(
+                            model = triton.modelName,
+                            prompt = "a blue square",
+                            size = "128x128",
+                        ),
+                    )
+                }
             if (response.status == HttpStatusCode.NotImplemented) {
                 println(
                     "SKIP openai metal images: need parameters.task=image model. status=${response.status}",
@@ -375,13 +420,19 @@ class ApplicationTest {
             assertEquals(HttpStatusCode.OK, response.status)
             val body = response.body<org.gsio.kkt.OpenAiImagesResponse>()
             assertNotNull(body.data.first().b64_json)
-            assertTrue(body.data.first().b64_json!!.isNotEmpty())
+            assertTrue(
+                body.data
+                    .first()
+                    .b64_json!!
+                    .isNotEmpty(),
+            )
         }
     }
 
-    private fun ApplicationTestBuilder.chatClient() = createClient {
-        install(ContentNegotiation) {
-            json()
+    private fun ApplicationTestBuilder.chatClient() =
+        createClient {
+            install(ContentNegotiation) {
+                json()
+            }
         }
-    }
 }

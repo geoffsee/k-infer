@@ -1,13 +1,13 @@
 package org.gsio.kkt.runtime
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
 import java.security.MessageDigest
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 internal const val MAX_MODEL_MANIFEST_BYTES = 1024 * 1024
 internal const val MAX_MODEL_FILES = 10_000
@@ -23,8 +23,10 @@ internal fun isSafeModelSegment(value: String): Boolean =
     value.isNotEmpty() && value.length <= 128 && value != "." && value != ".." &&
         value.all { it.isLetterOrDigit() && it.code < 128 || it in "._-" } && !value.startsWith(".")
 
-internal fun requireSafeModelSegment(kind: String, value: String) =
-    require(isSafeModelSegment(value)) { "Unsafe model $kind: '$value'" }
+internal fun requireSafeModelSegment(
+    kind: String,
+    value: String,
+) = require(isSafeModelSegment(value)) { "Unsafe model $kind: '$value'" }
 
 /** Splits `id@version` (as listed by `/v1/models`) into its parts. */
 internal fun splitModelRef(ref: String): Pair<String, String?> {
@@ -34,10 +36,16 @@ internal fun splitModelRef(ref: String): Pair<String, String?> {
 
 /** `<prefix>/model-store.json`: explicit model/version listing. No version is inferred from S3 listings. */
 @Serializable
-data class ModelIndex(val models: List<ModelIndexEntry>) {
-    fun resolveVersion(modelId: String, requested: String?): String {
-        val model = models.singleOrNull { it.id == modelId }
-            ?: throw IllegalArgumentException("Model `$modelId` is not in the model-store index")
+data class ModelIndex(
+    val models: List<ModelIndexEntry>,
+) {
+    fun resolveVersion(
+        modelId: String,
+        requested: String?,
+    ): String {
+        val model =
+            models.singleOrNull { it.id == modelId }
+                ?: throw IllegalArgumentException("Model `$modelId` is not in the model-store index")
         if (requested != null) {
             require(model.versions.any { it.version == requested }) { "Model `$modelId` has no version `$requested` in the index" }
             return requested
@@ -52,16 +60,27 @@ data class ModelIndex(val models: List<ModelIndexEntry>) {
         models.forEach { m ->
             requireSafeModelSegment("id", m.id)
             m.versions.forEach { requireSafeModelSegment("version", it.version) }
-            require(m.versions.map { it.version }.toSet().size == m.versions.size) { "Duplicate versions for `${m.id}`" }
+            require(
+                m.versions
+                    .map { it.version }
+                    .toSet()
+                    .size == m.versions.size,
+            ) { "Duplicate versions for `${m.id}`" }
         }
     }
 }
 
 @Serializable
-data class ModelIndexEntry(val id: String, val versions: List<ModelIndexVersion>)
+data class ModelIndexEntry(
+    val id: String,
+    val versions: List<ModelIndexVersion>,
+)
 
 @Serializable
-data class ModelIndexVersion(val version: String, val default: Boolean = false)
+data class ModelIndexVersion(
+    val version: String,
+    val default: Boolean = false,
+)
 
 /** `<prefix>/<id>/<version>/artifact.json`: immutable description of one model version. */
 @Serializable
@@ -92,7 +111,11 @@ data class ModelArtifactManifest(
 }
 
 @Serializable
-data class ModelArtifactFile(val path: String, val size: Long, val sha256: String)
+data class ModelArtifactFile(
+    val path: String,
+    val size: Long,
+    val sha256: String,
+)
 
 internal fun safeModelPath(value: String): Path {
     require(value.length <= 512 && !value.startsWith('/') && value.split('/').all(::isSafeModelSegment)) {
@@ -125,7 +148,11 @@ internal class VerifyingOutputStream(
 
     override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
 
-    override fun write(b: ByteArray, off: Int, len: Int) {
+    override fun write(
+        b: ByteArray,
+        off: Int,
+        len: Int,
+    ) {
         require(count + len <= limit) { "Remote object exceeds its declared size" }
         delegate.write(b, off, len)
         digest.update(b, off, len)
@@ -134,23 +161,40 @@ internal class VerifyingOutputStream(
     }
 
     override fun flush() = delegate.flush()
+
     override fun close() = delegate.close()
+
     fun sha256Hex(): String = digest.digest().joinToString("") { "%02x".format(it) }
 }
 
 /** Remote artifact source. Knows nothing about credentials resolution, caching, or Triton. */
 interface ModelArtifactStore : AutoCloseable {
     suspend fun index(): ByteArray
-    suspend fun manifest(modelId: String, version: String): ByteArray
+
+    suspend fun manifest(
+        modelId: String,
+        version: String,
+    ): ByteArray
 
     /** Streams [file] to the new file [destination], verifying exact size and SHA-256. */
-    suspend fun download(modelId: String, version: String, file: ModelArtifactFile, destination: Path, onBytes: (Long) -> Unit)
+    suspend fun download(
+        modelId: String,
+        version: String,
+        file: ModelArtifactFile,
+        destination: Path,
+        onBytes: (Long) -> Unit,
+    )
 
     override fun close() {}
 }
 
 /** Writes an already-open stream to [destination] and verifies it against [file]. */
-internal inline fun writeVerified(destination: Path, file: ModelArtifactFile, noinline onBytes: (Long) -> Unit, copy: (OutputStream) -> Unit) {
+internal inline fun writeVerified(
+    destination: Path,
+    file: ModelArtifactFile,
+    noinline onBytes: (Long) -> Unit,
+    copy: (OutputStream) -> Unit,
+) {
     Files.newOutputStream(destination, CREATE_NEW, WRITE).use { raw ->
         val out = VerifyingOutputStream(raw, file.size, onBytes)
         copy(out)

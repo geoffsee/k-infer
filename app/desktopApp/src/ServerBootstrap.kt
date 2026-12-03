@@ -19,10 +19,11 @@ class ServerBootstrap(
     private val baseUrl: String = "http://localhost:8080",
     private val readyTimeout: Duration = Duration.ofMinutes(3),
 ) : AutoCloseable {
-
-    private val http = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(1))
-        .build()
+    private val http =
+        HttpClient
+            .newBuilder()
+            .connectTimeout(Duration.ofSeconds(1))
+            .build()
 
     private var child: Process? = null
     private var owned = false
@@ -34,29 +35,32 @@ class ServerBootstrap(
             return
         }
 
-        val root = findProjectRoot()
-            ?: error(
-                "Couldn't find the project root (project.yaml + kotlin wrapper). " +
-                    "Start the server manually with `./kotlin run -m server`.",
-            )
+        val root =
+            findProjectRoot()
+                ?: error(
+                    "Couldn't find the project root (project.yaml + kotlin wrapper). " +
+                        "Start the server manually with `./kotlin run -m server`.",
+                )
         val wrapper = if (isWindows()) root.resolve("kotlin.bat") else root.resolve("kotlin")
         require(wrapper.exists()) { "Missing Kotlin Toolchain wrapper at $wrapper" }
 
         onStatus("Starting local chat server…")
-        val command = buildList {
-            if (isWindows()) {
-                add("cmd.exe")
-                add("/c")
+        val command =
+            buildList {
+                if (isWindows()) {
+                    add("cmd.exe")
+                    add("/c")
+                }
+                add(wrapper.toAbsolutePath().toString())
+                add("run")
+                add("-m")
+                add("server")
             }
-            add(wrapper.toAbsolutePath().toString())
-            add("run")
-            add("-m")
-            add("server")
-        }
 
-        val builder = ProcessBuilder(command)
-            .directory(root.toFile())
-            .redirectErrorStream(true)
+        val builder =
+            ProcessBuilder(command)
+                .directory(root.toFile())
+                .redirectErrorStream(true)
 
         loadDotEnv(root.resolve(".env.secrets"), builder.environment())
 
@@ -101,20 +105,21 @@ class ServerBootstrap(
         child = null
     }
 
-    private fun isHealthy(): Boolean = try {
-        val request = HttpRequest.newBuilder(URI.create("$baseUrl/health"))
-            .timeout(Duration.ofSeconds(2))
-            .GET()
-            .build()
-        http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() in 200..299
-    } catch (_: Exception) {
-        false
-    }
+    private fun isHealthy(): Boolean =
+        try {
+            val request =
+                HttpRequest
+                    .newBuilder(URI.create("$baseUrl/health"))
+                    .timeout(Duration.ofSeconds(2))
+                    .GET()
+                    .build()
+            http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() in 200..299
+        } catch (_: Exception) {
+            false
+        }
 
     companion object {
-        internal fun findProjectRoot(
-            start: Path = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize(),
-        ): Path? {
+        internal fun findProjectRoot(start: Path = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()): Path? {
             val envHome = System.getenv("K_INFER_HOME")?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
             val seeds = listOfNotNull(envHome, start)
             for (seed in seeds) {
@@ -129,7 +134,10 @@ class ServerBootstrap(
             return null
         }
 
-        internal fun loadDotEnv(file: Path, env: MutableMap<String, String>) {
+        internal fun loadDotEnv(
+            file: Path,
+            env: MutableMap<String, String>,
+        ) {
             if (!file.isRegularFile()) return
             Files.readAllLines(file).forEach { raw ->
                 val line = raw.trim()
@@ -148,7 +156,6 @@ class ServerBootstrap(
             }
         }
 
-        private fun isWindows(): Boolean =
-            System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
+        private fun isWindows(): Boolean = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
     }
 }

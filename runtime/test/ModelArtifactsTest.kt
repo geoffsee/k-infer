@@ -10,46 +10,70 @@ import kotlin.test.assertTrue
 
 private fun fileSha(path: Path): String {
     val bytes = Files.readAllBytes(path)
-    return java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    return java.security.MessageDigest
+        .getInstance("SHA-256")
+        .digest(bytes)
+        .joinToString("") { "%02x".format(it) }
 }
 
 /** Builds a valid artifact tree and its manifest bytes. */
-internal class ArtifactFixture(private val root: Path) {
-    val config = """
+internal class ArtifactFixture(
+    private val root: Path,
+) {
+    val config =
+        """
         name: "tiny"
         backend: "metal"
         max_batch_size: 0
-    """.trimIndent()
+        """.trimIndent()
 
     val files = mutableMapOf("config.pbtxt" to config)
     private val hashes = mutableMapOf<String, String>()
 
-    fun add(path: String, content: String) {
+    fun add(
+        path: String,
+        content: String,
+    ) {
         files[path] = content
     }
 
-    fun manifest(modelId: String = "tiny", version: String = "1.0.0"): ModelArtifactManifest {
-        val entries = files.entries.sortedBy { it.key }.map { (name, content) ->
-            val hash = hashes.getOrPut(name) {
-                java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(content.encodeToByteArray()).joinToString("") { "%02x".format(it) }
+    fun manifest(
+        modelId: String = "tiny",
+        version: String = "1.0.0",
+    ): ModelArtifactManifest {
+        val entries =
+            files.entries.sortedBy { it.key }.map { (name, content) ->
+                val hash =
+                    hashes.getOrPut(name) {
+                        java.security.MessageDigest
+                            .getInstance("SHA-256")
+                            .digest(content.encodeToByteArray())
+                            .joinToString("") { "%02x".format(it) }
+                    }
+                ModelArtifactFile(path = name, size = content.encodeToByteArray().size.toLong(), sha256 = hash)
             }
-            ModelArtifactFile(path = name, size = content.encodeToByteArray().size.toLong(), sha256 = hash)
-        }
         return ModelArtifactManifest(modelId = modelId, version = version, createdAt = "2026-01-01T00:00:00Z", files = entries)
     }
 
-    fun manifestBytes(modelId: String = "tiny", version: String = "1.0.0"): ByteArray =
-        modelJson.encodeToString(
-            ModelArtifactManifest.serializer(),
-            manifest(modelId, version),
-        ).encodeToByteArray()
+    fun manifestBytes(
+        modelId: String = "tiny",
+        version: String = "1.0.0",
+    ): ByteArray =
+        modelJson
+            .encodeToString(
+                ModelArtifactManifest.serializer(),
+                manifest(modelId, version),
+            ).encodeToByteArray()
 
-    fun index(vararg versions: Pair<String, Boolean>, modelId: String = "tiny"): ByteArray =
-        modelJson.encodeToString(
-            ModelIndex.serializer(),
-            ModelIndex(models = listOf(ModelIndexEntry(modelId, versions.map { ModelIndexVersion(it.first, it.second) }))),
-        ).encodeToByteArray()
+    fun index(
+        vararg versions: Pair<String, Boolean>,
+        modelId: String = "tiny",
+    ): ByteArray =
+        modelJson
+            .encodeToString(
+                ModelIndex.serializer(),
+                ModelIndex(models = listOf(ModelIndexEntry(modelId, versions.map { ModelIndexVersion(it.first, it.second) }))),
+            ).encodeToByteArray()
 }
 
 class ModelArtifactsTest {
@@ -66,7 +90,12 @@ class ModelArtifactsTest {
     @Test
     fun rejectsUnknownFieldsMalformedJsonAndOversize() {
         val fixture = ArtifactFixture(dir)
-        val bytes = fixture.manifestBytes().decodeToString().replace("createdAt", "created_at").encodeToByteArray()
+        val bytes =
+            fixture
+                .manifestBytes()
+                .decodeToString()
+                .replace("createdAt", "created_at")
+                .encodeToByteArray()
         assertFailsWith<RuntimeException> { ModelArtifacts.parseManifest(bytes) }
         assertFailsWith<RuntimeException> {
             ModelArtifacts.parseManifest("{not json".encodeToByteArray())
@@ -79,14 +108,16 @@ class ModelArtifactsTest {
     @Test
     fun rejectsUnsafeIdentifiersAndPaths() {
         val fixture = ArtifactFixture(dir)
-        val bad = listOf(
-            fixture.manifestBytes(modelId = "../escape"),
-            fixture.manifestBytes(version = "a/b"),
-            modelJson.encodeToString(
-                ModelArtifactManifest.serializer(),
-                fixture.manifest().copy(files = listOf(ModelArtifactFile("/etc/passwd", 1, "a".repeat(64)))),
-            ).encodeToByteArray(),
-        )
+        val bad =
+            listOf(
+                fixture.manifestBytes(modelId = "../escape"),
+                fixture.manifestBytes(version = "a/b"),
+                modelJson
+                    .encodeToString(
+                        ModelArtifactManifest.serializer(),
+                        fixture.manifest().copy(files = listOf(ModelArtifactFile("/etc/passwd", 1, "a".repeat(64)))),
+                    ).encodeToByteArray(),
+            )
         bad.forEach { bytes ->
             val error = assertFailsWith<RuntimeException> { ModelArtifacts.parseManifest(bytes) }
             assertTrue(
@@ -99,10 +130,14 @@ class ModelArtifactsTest {
     @Test
     fun rejectsDuplicateFilesMissingConfigAndBadHashes() {
         val fixture = ArtifactFixture(dir)
-        val duplicate = fixture.manifest().copy(files = listOf(
-            ModelArtifactFile("config.pbtxt", 1, "0".repeat(64)),
-            ModelArtifactFile("config.pbtxt", 1, "0".repeat(64)),
-        ))
+        val duplicate =
+            fixture.manifest().copy(
+                files =
+                    listOf(
+                        ModelArtifactFile("config.pbtxt", 1, "0".repeat(64)),
+                        ModelArtifactFile("config.pbtxt", 1, "0".repeat(64)),
+                    ),
+            )
         assertFailsWith<IllegalArgumentException> { duplicate.validate() }
 
         val noConfig = fixture.manifest().copy(files = listOf(ModelArtifactFile("weights.bin", 1, "0".repeat(64))))
@@ -124,9 +159,13 @@ class ModelArtifactsTest {
 
     @Test
     fun indexRejectsAmbiguousDefaultsAndBadIds() {
-        val ambiguous = ModelIndex(models = listOf(
-            ModelIndexEntry("tiny", listOf(ModelIndexVersion("1", true), ModelIndexVersion("2", true))),
-        ))
+        val ambiguous =
+            ModelIndex(
+                models =
+                    listOf(
+                        ModelIndexEntry("tiny", listOf(ModelIndexVersion("1", true), ModelIndexVersion("2", true))),
+                    ),
+            )
         assertFailsWith<IllegalArgumentException> { ambiguous.resolveVersion("tiny", null) }
         val unsafe = ModelIndex(models = listOf(ModelIndexEntry("../x", listOf(ModelIndexVersion("1", true)))))
         assertFailsWith<IllegalArgumentException> { unsafe.validate() }

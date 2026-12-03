@@ -19,7 +19,9 @@ import java.nio.file.Path
 import java.util.Properties
 
 /** How the model-store S3 client authenticates. There is never a fallback between modes. */
-enum class CredentialMode(val wireName: String) {
+enum class CredentialMode(
+    val wireName: String,
+) {
     /** Named profile from an explicit AWS shared-credentials-format file. */
     ProfileFile("profile-file"),
 
@@ -31,10 +33,11 @@ enum class CredentialMode(val wireName: String) {
     ;
 
     companion object {
-        fun parse(raw: String): CredentialMode = entries.firstOrNull { it.wireName == raw }
-            ?: throw IllegalArgumentException(
-                "Unknown credential-mode '$raw'. Use one of: ${entries.joinToString { it.wireName }}",
-            )
+        fun parse(raw: String): CredentialMode =
+            entries.firstOrNull { it.wireName == raw }
+                ?: throw IllegalArgumentException(
+                    "Unknown credential-mode '$raw'. Use one of: ${entries.joinToString { it.wireName }}",
+                )
     }
 }
 
@@ -57,8 +60,11 @@ data class ModelStoreConfig(
                 requireNotNull(credentialPath) { "credential-mode=profile-file requires credential-path" }
                 require(credentialPath.isAbsolute) { "credential-path must be resolved to an absolute path" }
             }
-            else -> require(credentialPath == null && credentialProfile == null) {
-                "credential-path/credential-profile are only valid with credential-mode=profile-file"
+
+            else -> {
+                require(credentialPath == null && credentialProfile == null) {
+                    "credential-path/credential-profile are only valid with credential-mode=profile-file"
+                }
             }
         }
         require(prefix.isEmpty() || prefix.split('/').all(::isSafeModelSegment)) { "Unsafe model-store prefix: $prefix" }
@@ -72,20 +78,27 @@ data class ModelStoreConfig(
      */
     @OptIn(InternalSdkApi::class)
     fun createClient(environment: Map<String, String> = System.getenv()): S3Client {
-        val provider: CredentialsProvider = when (credentialMode) {
-            CredentialMode.ProfileFile -> {
-                val file = credentialPath!!
-                require(Files.isRegularFile(file)) { "Model store credential file not found: $file" }
-                // Both shared-config paths point at the explicit file so no ~/.aws file is consulted.
-                ProfileCredentialsProvider(
-                    profileName = profileName,
-                    region = region,
-                    configurationSource = AwsConfigurationSource(profileName!!, file.toString(), file.toString()),
-                )
+        val provider: CredentialsProvider =
+            when (credentialMode) {
+                CredentialMode.ProfileFile -> {
+                    val file = credentialPath!!
+                    require(Files.isRegularFile(file)) { "Model store credential file not found: $file" }
+                    // Both shared-config paths point at the explicit file so no ~/.aws file is consulted.
+                    ProfileCredentialsProvider(
+                        profileName = profileName,
+                        region = region,
+                        configurationSource = AwsConfigurationSource(profileName!!, file.toString(), file.toString()),
+                    )
+                }
+
+                CredentialMode.Environment -> {
+                    environmentCredentials(environment)
+                }
+
+                CredentialMode.Anonymous -> {
+                    NoCredentialsProvider
+                }
             }
-            CredentialMode.Environment -> environmentCredentials(environment)
-            CredentialMode.Anonymous -> NoCredentialsProvider
-        }
         return S3Client {
             endpointUrl = Url.parse(this@ModelStoreConfig.endpointUrl)
             region = this@ModelStoreConfig.region
@@ -129,8 +142,9 @@ data class ModelStoreConfig(
         }
 
         fun defaultPath(environment: Map<String, String> = System.getenv()): Path {
-            val configHome = environment["XDG_CONFIG_HOME"]?.takeIf { it.isNotBlank() }
-                ?: "${home(environment)}/.config"
+            val configHome =
+                environment["XDG_CONFIG_HOME"]?.takeIf { it.isNotBlank() }
+                    ?: "${home(environment)}/.config"
             return Path.of(configHome, "k-infer", "model-store.properties")
         }
 
@@ -145,11 +159,16 @@ data class ModelStoreConfig(
             return if (Files.exists(path)) load(path, environment) else null
         }
 
-        fun load(path: Path, environment: Map<String, String> = System.getenv()): ModelStoreConfig {
+        fun load(
+            path: Path,
+            environment: Map<String, String> = System.getenv(),
+        ): ModelStoreConfig {
             require(Files.isRegularFile(path)) { "Model store config not found: $path" }
             val properties = Properties()
             Files.newBufferedReader(path).use(properties::load)
+
             fun optional(key: String): String? = properties.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+
             fun required(key: String): String =
                 optional(key) ?: throw IllegalArgumentException("Model store config $path is missing '$key'")
             require(optional("profile") == null) {
@@ -175,13 +194,18 @@ data class ModelStoreConfig(
             }
         }
 
-        internal fun resolvePath(raw: String, base: Path, environment: Map<String, String>): Path {
-            val expanded = when {
-                raw == "~" || raw == "\$HOME" -> home(environment)
-                raw.startsWith("~/") -> home(environment) + raw.substring(1)
-                raw.startsWith("\$HOME/") -> home(environment) + raw.substring(5)
-                else -> raw
-            }
+        internal fun resolvePath(
+            raw: String,
+            base: Path,
+            environment: Map<String, String>,
+        ): Path {
+            val expanded =
+                when {
+                    raw == "~" || raw == "\$HOME" -> home(environment)
+                    raw.startsWith("~/") -> home(environment) + raw.substring(1)
+                    raw.startsWith("\$HOME/") -> home(environment) + raw.substring(5)
+                    else -> raw
+                }
             val path = Path.of(expanded)
             return (if (path.isAbsolute) path else base.resolve(path)).normalize()
         }

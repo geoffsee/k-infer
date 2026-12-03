@@ -87,11 +87,12 @@ private fun ModelLoadGateContent(
         val load = initial.modelLoad
         if (load == null || load.state != "loading") {
             progress = load
-            phase = if (load?.state == "failed" && !allowContinueOnFailure) {
-                GatePhase.Failed
-            } else {
-                GatePhase.Ready
-            }
+            phase =
+                if (load?.state == "failed" && !allowContinueOnFailure) {
+                    GatePhase.Failed
+                } else {
+                    GatePhase.Ready
+                }
             return@LaunchedEffect
         }
 
@@ -100,11 +101,12 @@ private fun ModelLoadGateContent(
         chatClient.modelLoadStream().collect { update ->
             progress = update
             if (update.state != "loading") {
-                phase = when {
-                    update.state == "failed" && !allowContinueOnFailure -> GatePhase.Failed
-                    update.state == "cancelled" && !allowContinueOnFailure -> GatePhase.Failed
-                    else -> GatePhase.Ready
-                }
+                phase =
+                    when {
+                        update.state == "failed" && !allowContinueOnFailure -> GatePhase.Failed
+                        update.state == "cancelled" && !allowContinueOnFailure -> GatePhase.Failed
+                        else -> GatePhase.Ready
+                    }
             }
         }
         if (phase == GatePhase.LoadingModel) {
@@ -113,32 +115,38 @@ private fun ModelLoadGateContent(
     }
 
     when (phase) {
-        GatePhase.Ready -> onReady()
+        GatePhase.Ready -> {
+            onReady()
+        }
+
         GatePhase.WaitingServer, GatePhase.LoadingModel, GatePhase.Failed -> {
             ModelLoadGateScreen(
                 title = title,
                 progress = progress,
                 waitingServer = phase == GatePhase.WaitingServer,
                 error = error.takeIf { phase == GatePhase.Failed || phase == GatePhase.WaitingServer },
-                onCancel = if (phase == GatePhase.LoadingModel) {
-                    {
-                        scope.launch {
-                            runCatching { chatClient.cancelModelLoad() }
+                onCancel =
+                    if (phase == GatePhase.LoadingModel) {
+                        {
+                            scope.launch {
+                                runCatching { chatClient.cancelModelLoad() }
+                            }
                         }
-                    }
-                } else {
-                    null
-                },
-                onRetry = if (phase == GatePhase.Failed || (phase == GatePhase.WaitingServer && error != null)) {
-                    { generation += 1 }
-                } else {
-                    null
-                },
-                onContinueAnyway = if (phase == GatePhase.Failed && allowContinueOnFailure) {
-                    { phase = GatePhase.Ready }
-                } else {
-                    null
-                },
+                    } else {
+                        null
+                    },
+                onRetry =
+                    if (phase == GatePhase.Failed || (phase == GatePhase.WaitingServer && error != null)) {
+                        { generation += 1 }
+                    } else {
+                        null
+                    },
+                onContinueAnyway =
+                    if (phase == GatePhase.Failed && allowContinueOnFailure) {
+                        { phase = GatePhase.Ready }
+                    } else {
+                        null
+                    },
             )
         }
     }
@@ -180,10 +188,11 @@ fun ModelLoadGateScreen(
             }
 
             Text(
-                text = when {
-                    waitingServer && progress == null -> "Connecting to chat server…"
-                    else -> progress?.message ?: "Loading model…"
-                },
+                text =
+                    when {
+                        waitingServer && progress == null -> "Connecting to chat server…"
+                        else -> progress?.message ?: "Loading model…"
+                    },
                 style = MaterialTheme.typography.bodyMedium,
             )
 
@@ -200,22 +209,24 @@ fun ModelLoadGateScreen(
             if (stages.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     stages.forEach { stage ->
-                        val marker = when (stage.state) {
-                            "done" -> "✓"
-                            "active" -> "→"
-                            "failed" -> "✗"
-                            "skipped" -> "·"
-                            else -> "○"
-                        }
+                        val marker =
+                            when (stage.state) {
+                                "done" -> "✓"
+                                "active" -> "→"
+                                "failed" -> "✗"
+                                "skipped" -> "·"
+                                else -> "○"
+                            }
                         val duration = stage.durationMs?.let { " (${it}ms)" }.orEmpty()
                         Text(
                             text = "$marker ${stage.label}$duration",
                             style = MaterialTheme.typography.labelSmall,
-                            color = when (stage.state) {
-                                "active" -> MaterialTheme.colorScheme.primary
-                                "failed" -> MaterialTheme.colorScheme.error
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            color =
+                                when (stage.state) {
+                                    "active" -> MaterialTheme.colorScheme.primary
+                                    "failed" -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                         )
                     }
                 }
@@ -265,11 +276,12 @@ fun ModelLoadInlineProgress(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = buildString {
-                    append(progress.message ?: "Loading model…")
-                    val meta = buildLoadMeta(progress)
-                    if (meta.isNotBlank()) append("  ·  ").append(meta)
-                },
+                text =
+                    buildString {
+                        append(progress.message ?: "Loading model…")
+                        val meta = buildLoadMeta(progress)
+                        if (meta.isNotBlank()) append("  ·  ").append(meta)
+                    },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
@@ -290,7 +302,10 @@ fun ModelLoadInlineProgress(
 }
 
 @Composable
-private fun TextButtonLike(onClick: () -> Unit, label: String) {
+private fun TextButtonLike(
+    onClick: () -> Unit,
+    label: String,
+) {
     OutlinedButton(onClick = onClick) { Text(label) }
 }
 
@@ -314,7 +329,10 @@ internal fun buildLoadMeta(progress: ModelLoadProgress?): String {
     }
 }
 
-internal fun formatBytePair(loaded: Long?, total: Long?): String? {
+internal fun formatBytePair(
+    loaded: Long?,
+    total: Long?,
+): String? {
     if (total == null || total <= 0L) return null
     val loadedLabel = formatBytes(loaded ?: 0L)
     return "$loadedLabel / ${formatBytes(total)}"

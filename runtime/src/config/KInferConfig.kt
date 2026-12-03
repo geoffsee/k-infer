@@ -13,23 +13,25 @@ data class KInferConfig(
     /** Null until a model store config file exists. */
     val modelStore: ModelStoreConfig? = null,
 ) {
-    fun toRuntimeConfig(): RuntimeConfig = RuntimeConfig(
-        initialOpenAiKey = openAiApiKey,
-        initialGroqKey = groqApiKey,
-        initialBackend = backend,
-        initialModelName = modelName,
-        initialModelRepositoryPath = modelRepositoryPath,
-        modelStore = modelStore,
-    )
+    fun toRuntimeConfig(): RuntimeConfig =
+        RuntimeConfig(
+            initialOpenAiKey = openAiApiKey,
+            initialGroqKey = groqApiKey,
+            initialBackend = backend,
+            initialModelName = modelName,
+            initialModelRepositoryPath = modelRepositoryPath,
+            modelStore = modelStore,
+        )
 
     companion object {
-        fun fromEnv(): KInferConfig = KInferConfig(
-            backend = PreferredBackend.parse(System.getenv("K_INFER_BACKEND")),
-            modelName = System.getenv("TRITON_MODEL_NAME").orEmpty(),
-            modelRepositoryPath = System.getenv("TRITON_MODEL_REPOSITORY"),
-            openAiApiKey = System.getenv("OPENAI_API_KEY"),
-            groqApiKey = System.getenv("GROQ_API_KEY"),
-            modelStore = ModelStoreConfig.fromEnv(),
-        )
+        fun fromEnv(): KInferConfig =
+            KInferConfig(
+                backend = PreferredBackend.parse(System.getenv("K_INFER_BACKEND")),
+                modelName = System.getenv("TRITON_MODEL_NAME").orEmpty(),
+                modelRepositoryPath = System.getenv("TRITON_MODEL_REPOSITORY"),
+                openAiApiKey = System.getenv("OPENAI_API_KEY"),
+                groqApiKey = System.getenv("GROQ_API_KEY"),
+                modelStore = ModelStoreConfig.fromEnv(),
+            )
     }
 }

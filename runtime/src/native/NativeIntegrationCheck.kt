@@ -1,9 +1,9 @@
 package org.gsio.kkt.runtime
 
+import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.runBlocking
 
 /**
  * Fresh-process check used by `scripts/native-integration-test.sh`: provisions the embedded or
@@ -15,19 +15,22 @@ object NativeIntegrationCheck {
     fun main(args: Array<String>) {
         val repository = Path.of(args[0]).toAbsolutePath().normalize()
         require(Files.isDirectory(repository)) { "Model repository not found: $repository" }
-        val service = TritonMetalService.tryCreateFromEnvironment(explicitModelRepo = repository.toString())
-            ?: error("Local Triton service was not created; see the reported provisioning failure above.")
+        val service =
+            TritonMetalService.tryCreateFromEnvironment(explicitModelRepo = repository.toString())
+                ?: error("Local Triton service was not created; see the reported provisioning failure above.")
         service.use {
             val status = it.status()
             check(status.serverReady && status.modelReady) { "Server/model not ready: $status" }
-            val reply = runBlocking {
-                it.generateWithMetrics(
-                    promptOrChatMl = "<|im_start|>user\nReply with the word ready.<|im_end|>\n<|im_start|>assistant\n",
-                    maxTokens = 8,
-                    temperature = 0.0f,
-                    includeMetrics = false,
-                ).reply
-            }
+            val reply =
+                runBlocking {
+                    it
+                        .generateWithMetrics(
+                            promptOrChatMl = "<|im_start|>user\nReply with the word ready.<|im_end|>\n<|im_start|>assistant\n",
+                            maxTokens = 8,
+                            temperature = 0.0f,
+                            includeMetrics = false,
+                        ).reply
+                }
             check(reply.isNotBlank()) { "Empty inference reply" }
             val loaded = NativeRuntime.loadedPaths()
             val root = NativeRuntime.selectedRoot() ?: error("No native bundle selected")
@@ -43,28 +46,50 @@ object NativeIntegrationCheck {
         }
     }
 
-    private fun verifyMappedLibraries(root: Path, loaded: List<Path>, backends: Path) {
+    private fun verifyMappedLibraries(
+        root: Path,
+        loaded: List<Path>,
+        backends: Path,
+    ) {
         val platform = NativePlatform.detect()
         val expected = loaded + listOf(backends.resolve("${platform.backend}/libtriton_${platform.backend}.so"))
         val names = expected.map { it.fileName.toString() }.toSet()
-        val snapshot = if (platform == NativePlatform.Cuda) {
-            Files.readString(Path.of("/proc/self/maps"))
-        } else {
-            val process = ProcessBuilder("/usr/bin/vmmap", "-w", ProcessHandle.current().pid().toString())
-                .redirectErrorStream(true).start()
-            val bytes = process.inputStream.readNBytes(4 * 1024 * 1024 + 1)
-            check(process.waitFor(15, TimeUnit.SECONDS) && process.exitValue() == 0 && bytes.size <= 4 * 1024 * 1024) {
-                "Cannot verify actual mapped libraries: ${bytes.decodeToString().take(200)}"
+        val snapshot =
+            if (platform == NativePlatform.Cuda) {
+                Files.readString(Path.of("/proc/self/maps"))
+            } else {
+                val process =
+                    ProcessBuilder("/usr/bin/vmmap", "-w", ProcessHandle.current().pid().toString())
+                        .redirectErrorStream(true)
+                        .start()
+                val bytes = process.inputStream.readNBytes(4 * 1024 * 1024 + 1)
+                check(process.waitFor(15, TimeUnit.SECONDS) && process.exitValue() == 0 && bytes.size <= 4 * 1024 * 1024) {
+                    "Cannot verify actual mapped libraries: ${bytes.decodeToString().take(200)}"
+                }
+                bytes.decodeToString()
             }
-            bytes.decodeToString()
-        }
-        val paths = snapshot.lines().mapNotNull { line ->
-            Regex("\\s(/[^\\n]+)$").find(line)?.groupValues?.get(1)?.trim()
-        }.map { Path.of(it).normalize() }.filter { it.fileName?.toString() in names }.map { mapped ->
-            // vmmap reports macOS firmlinked paths without their /private prefix.
-            val privatePath = Path.of("/private").resolve(mapped.root.relativize(mapped))
-            if (platform == NativePlatform.Metal && !mapped.startsWith("/private") && Files.exists(privatePath)) privatePath else mapped
-        }.toSet()
+        val paths =
+            snapshot
+                .lines()
+                .mapNotNull { line ->
+                    Regex("\\s(/[^\\n]+)$")
+                        .find(line)
+                        ?.groupValues
+                        ?.get(1)
+                        ?.trim()
+                }.map { Path.of(it).normalize() }
+                .filter { it.fileName?.toString() in names }
+                .map { mapped ->
+                    // vmmap reports macOS firmlinked paths without their /private prefix.
+                    val privatePath = Path.of("/private").resolve(mapped.root.relativize(mapped))
+                    if (platform == NativePlatform.Metal && !mapped.startsWith("/private") &&
+                        Files.exists(privatePath)
+                    ) {
+                        privatePath
+                    } else {
+                        mapped
+                    }
+                }.toSet()
         check(expected.all { it.toAbsolutePath().normalize() in paths } && paths.all { it.startsWith(root) }) {
             "Mapped native libraries differ from selected bundle: expected=$expected actual=$paths"
         }

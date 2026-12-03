@@ -1,5 +1,6 @@
 package org.gsio.kkt.runtime
 
+import kotlinx.serialization.encodeToString
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.nio.file.Files
@@ -9,7 +10,6 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlinx.serialization.encodeToString
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -18,16 +18,21 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 internal object NativeFixtures {
-    val metalFiles = linkedMapOf(
-        "lib/libjnijavacpp.dylib" to "javacpp".toByteArray(),
-        "lib/libtritonserver.dylib" to "triton".toByteArray(),
-        "lib/libjnitritonserver.dylib" to "jni".toByteArray(),
-        "backends/metal/libtriton_metal.so" to "backend".toByteArray(),
-        "bin/k-infer-probe" to "probe".toByteArray(),
-        "licenses/triton-LICENSE" to "bsd".toByteArray(),
-    )
+    val metalFiles =
+        linkedMapOf(
+            "lib/libjnijavacpp.dylib" to "javacpp".toByteArray(),
+            "lib/libtritonserver.dylib" to "triton".toByteArray(),
+            "lib/libjnitritonserver.dylib" to "jni".toByteArray(),
+            "backends/metal/libtriton_metal.so" to "backend".toByteArray(),
+            "bin/k-infer-probe" to "probe".toByteArray(),
+            "licenses/triton-LICENSE" to "bsd".toByteArray(),
+        )
 
-    fun manifest(files: Map<String, ByteArray> = metalFiles, version: String = "0.1.0", platform: NativePlatform = NativePlatform.Metal) = NativeManifest(
+    fun manifest(
+        files: Map<String, ByteArray> = metalFiles,
+        version: String = "0.1.0",
+        platform: NativePlatform = NativePlatform.Metal,
+    ) = NativeManifest(
         schema = 1,
         version = version,
         platform = platform.id,
@@ -43,8 +48,13 @@ internal object NativeFixtures {
 
     fun bytes(m: NativeManifest) = nativeJson.encodeToString(m).toByteArray()
 
-    class MapResources(private val target: NativePlatform, val files: MutableMap<String, ByteArray>, var manifest: ByteArray) : NativeResources {
+    class MapResources(
+        private val target: NativePlatform,
+        val files: MutableMap<String, ByteArray>,
+        var manifest: ByteArray,
+    ) : NativeResources {
         val opened = CopyOnWriteArrayList<String>()
+
         override fun open(path: String): InputStream? {
             opened.add(path)
             val prefix = "native/${target.id}/"
@@ -57,7 +67,10 @@ internal object NativeFixtures {
     fun resources(files: Map<String, ByteArray> = metalFiles): MapResources =
         MapResources(NativePlatform.Metal, files.toMutableMap(), bytes(manifest(files)))
 
-    fun writeRuntime(dir: Path, files: Map<String, ByteArray> = metalFiles): Path {
+    fun writeRuntime(
+        dir: Path,
+        files: Map<String, ByteArray> = metalFiles,
+    ): Path {
         files.forEach { (p, b) ->
             val f = dir.resolve(p)
             Files.createDirectories(f.parent)
@@ -101,9 +114,14 @@ class NativeBundleTest {
 
     @Test
     fun gpuCompatibilityRequiresDriverAndSm121() {
-        val cuda = NativeFixtures.manifest(platform = NativePlatform.Cuda, files = NativeFixtures.metalFiles.mapKeys {
-            it.key.replace(".dylib", ".so").replace("metal", "cuda")
-        })
+        val cuda =
+            NativeFixtures.manifest(
+                platform = NativePlatform.Cuda,
+                files =
+                    NativeFixtures.metalFiles.mapKeys {
+                        it.key.replace(".dylib", ".so").replace("metal", "cuda")
+                    },
+            )
         validateGpu("cuda 13000 121", cuda, NativePlatform.Cuda)
         assertFailsWith<IllegalArgumentException> { validateGpu("cuda 12080 121", cuda, NativePlatform.Cuda) }
         assertFailsWith<IllegalArgumentException> { validateGpu("cuda 13000 90", cuda, NativePlatform.Cuda) }
@@ -124,11 +142,20 @@ class NativeBundleTest {
         val m = NativeFixtures.manifest()
         assertFailsWith<IllegalArgumentException> { m.validate(NativePlatform.Cuda) }
         assertFailsWith<IllegalArgumentException> { m.copy(tritonVersion = "2.70.0").validate(NativePlatform.Metal) }
-        assertFailsWith<IllegalArgumentException> { m.copy(components = m.components.map { it.copy(licenses = emptyList()) }).validate(NativePlatform.Metal) }
+        assertFailsWith<IllegalArgumentException> {
+            m.copy(components = m.components.map { it.copy(licenses = emptyList()) }).validate(NativePlatform.Metal)
+        }
         assertFailsWith<IllegalArgumentException> { m.copy(loadOrder = m.loadOrder.drop(1)).validate(NativePlatform.Metal) }
         assertFailsWith<IllegalArgumentException> { m.copy(files = m.files + m.files.first()).validate(NativePlatform.Metal) }
-        assertFailsWith<IllegalArgumentException> { m.copy(files = m.files.map { it.copy(path = "../" + it.path) }).validate(NativePlatform.Metal) }
-        assertFailsWith<IllegalArgumentException> { m.copy(files = m.files.map { it.copy(size = MAX_NATIVE_BYTES + 1) }).validate(NativePlatform.Metal) }
+        assertFailsWith<IllegalArgumentException> {
+            m
+                .copy(
+                    files = m.files.map { it.copy(path = "../" + it.path) },
+                ).validate(NativePlatform.Metal)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            m.copy(files = m.files.map { it.copy(size = MAX_NATIVE_BYTES + 1) }).validate(NativePlatform.Metal)
+        }
     }
 
     @Test
@@ -143,7 +170,12 @@ class NativeBundleTest {
         val second = provisioner(cache, res = res).provision(null)
         assertEquals(first.root, second.root)
         // Warm cache: only the manifest and probe are read again, not the full bundle.
-        assertEquals(listOf("manifest.json", "bin/k-infer-probe"), res.opened.drop(opens).map { it.substringAfterLast("${NativePlatform.Metal.id}/") })
+        assertEquals(
+            listOf("manifest.json", "bin/k-infer-probe"),
+            res.opened.drop(opens).map {
+                it.substringAfterLast("${NativePlatform.Metal.id}/")
+            },
+        )
         assertTrue(Files.list(cache.resolve(NativePlatform.Metal.id)).use { s -> s.noneMatch { it.fileName.toString().startsWith(".") } })
     }
 
@@ -217,9 +249,10 @@ class NativeBundleTest {
     fun probeRunsBeforeFullExtraction() {
         val cache = createTempDirectory("kinfer-cache")
         val res = NativeFixtures.resources()
-        val error = assertFailsWith<IllegalArgumentException> {
-            provisioner(cache, res = res, probe = { _, _, _ -> throw IllegalArgumentException("No Metal device") }).provision(null)
-        }
+        val error =
+            assertFailsWith<IllegalArgumentException> {
+                provisioner(cache, res = res, probe = { _, _, _ -> throw IllegalArgumentException("No Metal device") }).provision(null)
+            }
         assertEquals("No Metal device", error.message)
         assertTrue(res.opened.none { it.endsWith("libtritonserver.dylib") })
         Files.list(cache.resolve(NativePlatform.Metal.id)).use { s -> assertTrue(s.noneMatch { Files.isDirectory(it) }) }
@@ -227,7 +260,10 @@ class NativeBundleTest {
 
     @Test
     fun noEmbeddedBundleFailsClearly() {
-        val empty = object : NativeResources { override fun open(path: String): InputStream? = null }
+        val empty =
+            object : NativeResources {
+                override fun open(path: String): InputStream? = null
+            }
         val error = assertFailsWith<IllegalStateException> { provisioner(createTempDirectory("c"), res = empty).provision(null) }
         assertTrue(error.message!!.contains("No system Triton installation is searched"))
     }
@@ -238,19 +274,33 @@ class NativeBundleTest {
         val cache = createTempDirectory("kinfer-cache")
         val res = NativeFixtures.resources()
         val probed = CopyOnWriteArrayList<Path>()
-        val selected = provisioner(cache, env = mapOf("TRITON_RUNTIME_DIR" to runtime.toString()), res = res,
-            probe = { dir, _, _ -> probed.add(dir) }).provision(null)
+        val selected =
+            provisioner(
+                cache,
+                env = mapOf("TRITON_RUNTIME_DIR" to runtime.toString()),
+                res = res,
+                probe = { dir, _, _ -> probed.add(dir) },
+            ).provision(null)
         assertEquals(runtime.toRealPath(), selected.root)
         assertEquals(listOf(selected.root), probed)
         assertTrue(res.opened.isEmpty(), "embedded bundle is not consulted when an explicit runtime is set")
 
         val backends = Files.createDirectories(createTempDirectory("kinfer-dev").resolve("backends/metal"))
         Files.write(backends.resolve("libtriton_metal.so"), byteArrayOf(1))
-        val dev = provisioner(cache, env = mapOf("TRITON_RUNTIME_DIR" to runtime.toString()), res = res)
-            .provision(backends.parent.toString())
+        val dev =
+            provisioner(cache, env = mapOf("TRITON_RUNTIME_DIR" to runtime.toString()), res = res)
+                .provision(backends.parent.toString())
         assertEquals(backends.parent.toRealPath(), dev.backends)
-        val home = provisioner(cache, env = mapOf("TRITON_RUNTIME_DIR" to runtime.toString(), "TRITON_HOME" to backends.parent.parent.toString()), res = res)
-            .provision(null)
+        val home =
+            provisioner(
+                cache,
+                env =
+                    mapOf(
+                        "TRITON_RUNTIME_DIR" to runtime.toString(),
+                        "TRITON_HOME" to backends.parent.parent.toString(),
+                    ),
+                res = res,
+            ).provision(null)
         assertEquals(backends.parent.toRealPath(), home.backends)
 
         // Invalid explicit overrides never fall through to the embedded bundle.
@@ -300,16 +350,19 @@ class NativeBundleTest {
     fun concurrentProvisioningAcrossProcessesPromotesOnce() {
         val cache = createTempDirectory("kinfer-cache")
         val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
-        val processes = (1..4).map {
-            ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), NativeCacheChild::class.java.name, cache.toString())
-                .redirectErrorStream(true).start()
-        }
-        val outputs = processes.map { p ->
-            assertTrue(p.waitFor(60, TimeUnit.SECONDS))
-            val out = p.inputStream.readAllBytes().decodeToString()
-            assertEquals(0, p.exitValue(), out)
-            out.lines().first { it.startsWith("DIR=") }
-        }
+        val processes =
+            (1..4).map {
+                ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), NativeCacheChild::class.java.name, cache.toString())
+                    .redirectErrorStream(true)
+                    .start()
+            }
+        val outputs =
+            processes.map { p ->
+                assertTrue(p.waitFor(60, TimeUnit.SECONDS))
+                val out = p.inputStream.readAllBytes().decodeToString()
+                assertEquals(0, p.exitValue(), out)
+                out.lines().first { it.startsWith("DIR=") }
+            }
         assertEquals(1, outputs.toSet().size)
         Files.list(cache.resolve(NativePlatform.Metal.id)).use { s ->
             assertEquals(1, s.filter { Files.isDirectory(it) }.count())
@@ -321,7 +374,12 @@ class NativeBundleTest {
         val cache = createTempDirectory("kinfer-cache")
         val a = provisioner(cache).provision(null)
         val files = NativeFixtures.metalFiles
-        val res = NativeFixtures.MapResources(NativePlatform.Metal, files.toMutableMap(), NativeFixtures.bytes(NativeFixtures.manifest(files, version = "0.2.0")))
+        val res =
+            NativeFixtures.MapResources(
+                NativePlatform.Metal,
+                files.toMutableMap(),
+                NativeFixtures.bytes(NativeFixtures.manifest(files, version = "0.2.0")),
+            )
         val b = provisioner(cache, res = res).provision(null)
         assertTrue(a.root != b.root && Files.isDirectory(a.root) && Files.isDirectory(b.root))
     }
@@ -329,8 +387,14 @@ class NativeBundleTest {
     @Test
     fun unsupportedHostIsReportedBeforeAnyResourceAccess() {
         val res = NativeFixtures.resources()
-        val p = NativeProvisioner(env = emptyMap(), platform = { NativePlatform.detect("Windows 11", "amd64") }, resources = res,
-            cacheRoot = createTempDirectory("c"), probe = noProbe)
+        val p =
+            NativeProvisioner(
+                env = emptyMap(),
+                platform = { NativePlatform.detect("Windows 11", "amd64") },
+                resources = res,
+                cacheRoot = createTempDirectory("c"),
+                probe = noProbe,
+            )
         assertFailsWith<IllegalArgumentException> { p.provision(null) }
         assertTrue(res.opened.isEmpty())
     }

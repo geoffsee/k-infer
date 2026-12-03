@@ -10,7 +10,10 @@ import org.gsio.kkt.GenerationMetrics
 object MetricsParser {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun fromMetalJson(raw: String?, jniRoundTripMs: Double?): GenerationMetrics {
+    fun fromMetalJson(
+        raw: String?,
+        jniRoundTripMs: Double?,
+    ): GenerationMetrics {
         if (raw.isNullOrBlank()) {
             return GenerationMetrics(jniRoundTripMs = jniRoundTripMs, rawJson = raw)
         }

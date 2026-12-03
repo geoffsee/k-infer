@@ -40,31 +40,36 @@ object Clients {
         model: String = "gpt-4o-mini",
         baseUrl: String = "https://api.openai.com/v1",
         meter: Meter = Meter.None,
-    ): OpenAiClient = RemoteOpenAiClient(
-        baseUrl = baseUrl,
-        apiKey = apiKey,
-        defaultModel = model,
-        backendLabel = "openai",
-        meter = meter,
-    )
+    ): OpenAiClient =
+        RemoteOpenAiClient(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            defaultModel = model,
+            backendLabel = "openai",
+            meter = meter,
+        )
 
     fun groq(
         apiKey: String,
         model: String = "llama-3.1-8b-instant",
         meter: Meter = Meter.None,
-    ): OpenAiClient = RemoteOpenAiClient(
-        baseUrl = "https://api.groq.com/openai/v1",
-        apiKey = apiKey,
-        defaultModel = model,
-        backendLabel = "groq",
-        meter = meter,
-    )
+    ): OpenAiClient =
+        RemoteOpenAiClient(
+            baseUrl = "https://api.groq.com/openai/v1",
+            apiKey = apiKey,
+            defaultModel = model,
+            backendLabel = "groq",
+            meter = meter,
+        )
 
     fun anthropic(
         apiKey: String,
         model: String = "claude-sonnet-4-20250514",
         meter: Meter = Meter.None,
-    ): AnthropicClient = AnthropicClient { error("Anthropic client is not implemented yet (key length=${apiKey.length}, model=$model, meter=$meter)") }
+    ): AnthropicClient =
+        AnthropicClient {
+            error("Anthropic client is not implemented yet (key length=${apiKey.length}, model=$model, meter=$meter)")
+        }
 
     fun <Req, Res> custom(block: suspend (Req) -> Res): Client<Req, Res> = Client(block)
 }

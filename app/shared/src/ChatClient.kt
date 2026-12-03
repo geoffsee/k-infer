@@ -20,92 +20,104 @@ import kotlinx.serialization.json.Json
 
 class ChatClient(
     baseUrl: String = "http://localhost:8080",
-    private val http: HttpClient = HttpClient {
-        install(ContentNegotiation) {
-            json(Json {
-                ignoreUnknownKeys = true
-                encodeDefaults = true
-            })
-        }
-    },
+    private val http: HttpClient =
+        HttpClient {
+            install(ContentNegotiation) {
+                json(
+                    Json {
+                        ignoreUnknownKeys = true
+                        encodeDefaults = true
+                    },
+                )
+            }
+        },
 ) {
     var baseUrl: String = baseUrl
         private set
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json =
+        Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
 
     fun updateBaseUrl(url: String) {
         baseUrl = url.trim().trimEnd('/')
     }
 
-    suspend fun health(): ServerHealthResponse =
-        http.get("$baseUrl/health").body()
+    suspend fun health(): ServerHealthResponse = http.get("$baseUrl/health").body()
 
     suspend fun applySettings(request: RuntimeSettingsRequest): RuntimeSettingsResponse =
-        http.post("$baseUrl/settings") {
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }.body()
+        http
+            .post("$baseUrl/settings") {
+                contentType(ContentType.Application.Json)
+                setBody(request)
+            }.body()
 
-    suspend fun clearSession(sessionId: String): SessionClearResponse =
-        http.delete("$baseUrl/sessions/$sessionId").body()
+    suspend fun clearSession(sessionId: String): SessionClearResponse = http.delete("$baseUrl/sessions/$sessionId").body()
 
     suspend fun stop(sessionId: String) {
         http.post("$baseUrl/sessions/$sessionId/stop")
     }
 
-    suspend fun cancelModelLoad(): CancelLoadResponse =
-        http.post("$baseUrl/model/load/cancel").body()
+    suspend fun cancelModelLoad(): CancelLoadResponse = http.post("$baseUrl/model/load/cancel").body()
 
-    fun modelLoadStream(): Flow<ModelLoadProgress> = flow {
-        try {
-            http.prepareGet("$baseUrl/model/load/stream").execute { response ->
-                val channel = response.bodyAsChannel()
-                while (!channel.isClosedForRead) {
-                    val line = channel.readLine() ?: break
-                    if (line.isBlank()) continue
-                    emit(json.decodeFromString(ModelLoadProgress.serializer(), line))
+    fun modelLoadStream(): Flow<ModelLoadProgress> =
+        flow {
+            try {
+                http.prepareGet("$baseUrl/model/load/stream").execute { response ->
+                    val channel = response.bodyAsChannel()
+                    while (!channel.isClosedForRead) {
+                        val line = channel.readLine() ?: break
+                        if (line.isBlank()) continue
+                        emit(json.decodeFromString(ModelLoadProgress.serializer(), line))
+                    }
                 }
+            } catch (error: Exception) {
+                val (messageText, _) = ConnectionHints.forThrowable(error, baseUrl)
+                emit(
+                    ModelLoadProgress(
+                        state = "failed",
+                        message = messageText,
+                        error = "Could not stream model-load progress.",
+                    ),
+                )
             }
-        } catch (error: Exception) {
-            val (messageText, _) = ConnectionHints.forThrowable(error, baseUrl)
-            emit(
-                ModelLoadProgress(
-                    state = "failed",
-                    message = messageText,
-                    error = "Could not stream model-load progress.",
-                ),
-            )
         }
-    }
 
-    suspend fun send(sessionId: String, message: String): ChatResponse {
-        val response = http.post("$baseUrl/chat") {
-            contentType(ContentType.Application.Json)
-            setBody(ChatRequest(sessionId, message))
-        }
+    suspend fun send(
+        sessionId: String,
+        message: String,
+    ): ChatResponse {
+        val response =
+            http.post("$baseUrl/chat") {
+                contentType(ContentType.Application.Json)
+                setBody(ChatRequest(sessionId, message))
+            }
         return response.body()
     }
 
-    fun stream(sessionId: String, message: String): Flow<StreamEvent> = flow {
-        try {
-            http.preparePost("$baseUrl/chat/stream") {
-                contentType(ContentType.Application.Json)
-                setBody(ChatRequest(sessionId, message))
-            }.execute { response ->
-                val channel = response.bodyAsChannel()
-                while (!channel.isClosedForRead) {
-                    val line = channel.readLine() ?: break
-                    if (line.isBlank()) continue
-                    emit(json.decodeFromString(StreamEvent.serializer(), line))
-                }
+    fun stream(
+        sessionId: String,
+        message: String,
+    ): Flow<StreamEvent> =
+        flow {
+            try {
+                http
+                    .preparePost("$baseUrl/chat/stream") {
+                        contentType(ContentType.Application.Json)
+                        setBody(ChatRequest(sessionId, message))
+                    }.execute { response ->
+                        val channel = response.bodyAsChannel()
+                        while (!channel.isClosedForRead) {
+                            val line = channel.readLine() ?: break
+                            if (line.isBlank()) continue
+                            emit(json.decodeFromString(StreamEvent.serializer(), line))
+                        }
+                    }
+            } catch (error: Exception) {
+                val (messageText, hint) = ConnectionHints.forThrowable(error, baseUrl)
+                emit(StreamEvent(type = "error", message = messageText, hint = hint))
             }
-        } catch (error: Exception) {
-            val (messageText, hint) = ConnectionHints.forThrowable(error, baseUrl)
-            emit(StreamEvent(type = "error", message = messageText, hint = hint))
         }
-    }
 }

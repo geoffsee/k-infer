@@ -17,10 +17,16 @@ import java.util.concurrent.ConcurrentHashMap
  * `<root>/<modelId>/<version>-<manifestSha256>/{artifact.json, repo/<modelId>/...}`.
  * `repo/` is a self-contained Triton model repository.
  */
-class ModelCache(root: Path) {
+class ModelCache(
+    root: Path,
+) {
     val root: Path = canonical(root)
 
-    data class Entry(val directory: Path, val manifest: ModelArtifactManifest, val manifestHash: String) {
+    data class Entry(
+        val directory: Path,
+        val manifest: ModelArtifactManifest,
+        val manifestHash: String,
+    ) {
         val repository: Path get() = directory.resolve("repo")
         val ref: String get() = "${manifest.modelId}@${manifest.version}"
     }
@@ -36,11 +42,17 @@ class ModelCache(root: Path) {
             return Path.of(home, ".cache", "k-infer", "models")
         }
 
-        private fun entryName(version: String, hash: String) = "$version-$hash"
+        private fun entryName(
+            version: String,
+            hash: String,
+        ) = "$version-$hash"
     }
 
     /** Returns a fully verified entry for an exact version, or null when not cached. */
-    fun find(modelId: String, version: String): Entry? {
+    fun find(
+        modelId: String,
+        version: String,
+    ): Entry? {
         requireSafeModelSegment("id", modelId)
         requireSafeModelSegment("version", version)
         val modelDir = root.resolve(modelId)
@@ -59,17 +71,33 @@ class ModelCache(root: Path) {
     /** Cheap listing for health/model endpoints. Load always re-verifies through [find]. */
     fun list(): List<Entry> {
         if (!Files.isDirectory(root, NOFOLLOW_LINKS)) return emptyList()
-        val models = Files.list(root).use { s -> s.filter { Files.isDirectory(it, NOFOLLOW_LINKS) && isSafeModelSegment(it.fileName.toString()) }.toList() }
-        return models.flatMap { modelDir ->
-            Files.list(modelDir).use { s -> s.filter { Files.isDirectory(it, NOFOLLOW_LINKS) && !it.fileName.toString().startsWith(".") }.toList() }
-                .mapNotNull { dir ->
-                    val bytes = readManifest(dir) ?: return@mapNotNull null
-                    val manifest = runCatching { ModelArtifacts.parseManifest(bytes) }.getOrNull() ?: return@mapNotNull null
-                    val hash = sha256(bytes)
-                    if (manifest.modelId != modelDir.fileName.toString() || dir.fileName.toString() != entryName(manifest.version, hash)) null
-                    else Entry(dir, manifest, hash)
-                }
-        }.sortedBy { it.ref }
+        val models =
+            Files.list(root).use { s ->
+                s
+                    .filter {
+                        Files.isDirectory(it, NOFOLLOW_LINKS) &&
+                            isSafeModelSegment(it.fileName.toString())
+                    }.toList()
+            }
+        return models
+            .flatMap { modelDir ->
+                Files
+                    .list(modelDir)
+                    .use { s ->
+                        s.filter { Files.isDirectory(it, NOFOLLOW_LINKS) && !it.fileName.toString().startsWith(".") }.toList()
+                    }.mapNotNull { dir ->
+                        val bytes = readManifest(dir) ?: return@mapNotNull null
+                        val manifest = runCatching { ModelArtifacts.parseManifest(bytes) }.getOrNull() ?: return@mapNotNull null
+                        val hash = sha256(bytes)
+                        if (manifest.modelId != modelDir.fileName.toString() ||
+                            dir.fileName.toString() != entryName(manifest.version, hash)
+                        ) {
+                            null
+                        } else {
+                            Entry(dir, manifest, hash)
+                        }
+                    }
+            }.sortedBy { it.ref }
     }
 
     /** Last index default seen online, so an unversioned load can be served offline. */
@@ -80,7 +108,10 @@ class ModelCache(root: Path) {
         return Files.readString(file).trim().takeIf(::isSafeModelSegment)
     }
 
-    fun recordDefault(modelId: String, version: String) {
+    fun recordDefault(
+        modelId: String,
+        version: String,
+    ) {
         requireSafeModelSegment("version", version)
         val modelDir = root.resolve(modelId)
         privateDirectories(modelDir)
@@ -93,7 +124,10 @@ class ModelCache(root: Path) {
      * Materializes [manifestBytes] by calling [fetch] for each file into a private staging tree,
      * verifies everything, then atomically promotes it. Existing entries are verified, never replaced.
      */
-    fun materialize(manifestBytes: ByteArray, fetch: (ModelArtifactFile, Path) -> Unit): Entry {
+    fun materialize(
+        manifestBytes: ByteArray,
+        fetch: (ModelArtifactFile, Path) -> Unit,
+    ): Entry {
         val manifest = ModelArtifacts.parseManifest(manifestBytes)
         val hash = sha256(manifestBytes)
         val modelDir = root.resolve(manifest.modelId)
@@ -109,8 +143,12 @@ class ModelCache(root: Path) {
                         verify(destination, manifestBytes, manifest)
                         return Entry(destination, manifest, hash)
                     }
-                    val staging = Files.createTempDirectory(modelDir, ".${manifest.version}-staging-",
-                        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+                    val staging =
+                        Files.createTempDirectory(
+                            modelDir,
+                            ".${manifest.version}-staging-",
+                            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
+                        )
                     try {
                         val repo = staging.resolve("repo").resolve(manifest.modelId)
                         manifest.files.forEach { file ->
@@ -124,8 +162,10 @@ class ModelCache(root: Path) {
                         Files.move(staging, destination, ATOMIC_MOVE)
                     } finally {
                         // Only this invocation's staging tree is ever deleted.
-                        if (Files.exists(staging, NOFOLLOW_LINKS)) Files.walk(staging).use { s ->
-                            s.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+                        if (Files.exists(staging, NOFOLLOW_LINKS)) {
+                            Files.walk(staging).use { s ->
+                                s.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+                            }
                         }
                     }
                     return Entry(destination, manifest, hash)
@@ -140,7 +180,11 @@ class ModelCache(root: Path) {
         return Files.readAllBytes(file)
     }
 
-    private fun verify(dir: Path, manifestBytes: ByteArray, manifest: ModelArtifactManifest) {
+    private fun verify(
+        dir: Path,
+        manifestBytes: ByteArray,
+        manifest: ModelArtifactManifest,
+    ) {
         require(Files.isDirectory(dir, NOFOLLOW_LINKS)) { "Model cache entry is missing or a symlink: $dir" }
         val manifestFile = dir.resolve(MODEL_MANIFEST_NAME)
         require(Files.isRegularFile(manifestFile, NOFOLLOW_LINKS) && fileSha256(manifestFile) == sha256(manifestBytes)) {
@@ -159,10 +203,11 @@ class ModelCache(root: Path) {
             }
         }
         // buildSet: Path is Iterable<Path>, so `set + path` would splat it into components.
-        val expected = buildSet {
-            manifest.files.forEach { add(repo.resolve(it.path)) }
-            add(manifestFile)
-        }
+        val expected =
+            buildSet {
+                manifest.files.forEach { add(repo.resolve(it.path)) }
+                add(manifestFile)
+            }
         Files.walk(dir).use { s ->
             s.filter { !Files.isDirectory(it, NOFOLLOW_LINKS) }.forEach {
                 require(it in expected) { "Unexpected file in model cache entry: $it" }

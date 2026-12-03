@@ -1,10 +1,5 @@
 package org.gsio.kkt.runtime
 
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -23,6 +18,11 @@ import org.gsio.kkt.RuntimeSettingsRequest
 import org.gsio.kkt.RuntimeSettingsResponse
 import org.gsio.kkt.ServerHealthResponse
 import org.gsio.kkt.StreamEvent
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Replies using:
@@ -40,34 +40,41 @@ class ChatService(
     private val meter: Meter = Meter.None,
     startMetalAsync: Boolean = initialTritonMetal == null,
 ) : AutoCloseable {
-
     private val systemPrompt = "You are a helpful assistant. Answer concisely."
     private val sessions = ConcurrentHashMap<String, ArrayDeque<Pair<String, String>>>()
     private val activeJobs = ConcurrentHashMap<String, AtomicReference<Job?>>()
     private val tritonMetal = AtomicReference(initialTritonMetal)
+
     /** Remote identity of the loaded service, so a version change invalidates reuse. */
     private val loadedRemote = AtomicReference<ProvisionedModel?>(null)
     private val provisioner = ModelProvisioner(config.modelStore, ModelCache(ModelCache.defaultRoot()))
     private val lastModelLoadMs = AtomicReference<Long?>(null)
     private val loadGeneration = AtomicInteger(0)
-    private val loadExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "metal-model-loader").apply { isDaemon = true }
-    }
+    private val loadExecutor =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "metal-model-loader").apply { isDaemon = true }
+        }
 
-    private val progressFlow = MutableStateFlow(
-        when {
-            initialTritonMetal != null -> ModelLoadProgress(
-                state = "ready",
-                stage = "done",
-                message = "Model `${initialTritonMetal.modelName}` ready.",
-                percent = 100,
-                modelName = initialTritonMetal.modelName,
-                totalBytes = initialTritonMetal.totalWeightBytes.takeIf { it > 0L },
-                bytesLoaded = initialTritonMetal.totalWeightBytes.takeIf { it > 0L },
-            )
-            else -> ModelLoadProgress(state = "idle")
-        },
-    )
+    private val progressFlow =
+        MutableStateFlow(
+            when {
+                initialTritonMetal != null -> {
+                    ModelLoadProgress(
+                        state = "ready",
+                        stage = "done",
+                        message = "Model `${initialTritonMetal.modelName}` ready.",
+                        percent = 100,
+                        modelName = initialTritonMetal.modelName,
+                        totalBytes = initialTritonMetal.totalWeightBytes.takeIf { it > 0L },
+                        bytesLoaded = initialTritonMetal.totalWeightBytes.takeIf { it > 0L },
+                    )
+                }
+
+                else -> {
+                    ModelLoadProgress(state = "idle")
+                }
+            },
+        )
 
     init {
         if (startMetalAsync) {
@@ -101,19 +108,21 @@ class ChatService(
             return previous
         }
         loadGeneration.incrementAndGet()
-        val cancelled = previous.copy(
-            state = "cancelled",
-            message = "Load cancelled.",
-            error = "Native Triton unload finishes after the in-flight call returns.",
-            etaMs = null,
-            stages = previous.stages.map { stage ->
-                when (stage.state) {
-                    "active" -> stage.copy(state = "failed")
-                    "pending" -> stage.copy(state = "skipped")
-                    else -> stage
-                }
-            },
-        )
+        val cancelled =
+            previous.copy(
+                state = "cancelled",
+                message = "Load cancelled.",
+                error = "Native Triton unload finishes after the in-flight call returns.",
+                etaMs = null,
+                stages =
+                    previous.stages.map { stage ->
+                        when (stage.state) {
+                            "active" -> stage.copy(state = "failed")
+                            "pending" -> stage.copy(state = "skipped")
+                            else -> stage
+                        }
+                    },
+            )
         publish(cancelled)
         return cancelled
     }
@@ -139,13 +148,14 @@ class ChatService(
             hasOpenAiKey = !snap.openAiApiKey.isNullOrBlank(),
             hasGroqKey = !snap.groqApiKey.isNullOrBlank(),
             lastMetrics = config.lastMetrics,
-            setupHints = ConnectionHints.setupHints(
-                hasMetalBackend = config.hasMetalBackend(),
-                hasModelWeights = config.hasModelWeights(snap.modelName),
-                hasOpenAi = !snap.openAiApiKey.isNullOrBlank(),
-                hasGroq = !snap.groqApiKey.isNullOrBlank(),
-                isAppleSilicon = config.isAppleSilicon(),
-            ),
+            setupHints =
+                ConnectionHints.setupHints(
+                    hasMetalBackend = config.hasMetalBackend(),
+                    hasModelWeights = config.hasModelWeights(snap.modelName),
+                    hasOpenAi = !snap.openAiApiKey.isNullOrBlank(),
+                    hasGroq = !snap.groqApiKey.isNullOrBlank(),
+                    isAppleSilicon = config.isAppleSilicon(),
+                ),
             modelLoad = load,
             lastModelLoadMs = lastModelLoadMs.get() ?: load.lastLoadMs,
         )
@@ -160,11 +170,12 @@ class ChatService(
         val backendChanged = snap.preferredBackend != previous.preferredBackend
         var message: String? = null
         if (pathChanged || modelChanged || versionChanged || backendChanged) {
-            message = requestMetalLoad(
-                modelName = snap.modelName.takeIf { it.isNotBlank() },
-                modelRepositoryPath = snap.modelRepositoryPath,
-                reason = "settings",
-            )
+            message =
+                requestMetalLoad(
+                    modelName = snap.modelName.takeIf { it.isNotBlank() },
+                    modelRepositoryPath = snap.modelRepositoryPath,
+                    reason = "settings",
+                )
         }
         return RuntimeSettingsResponse(
             mode = backendMode(),
@@ -190,14 +201,20 @@ class ChatService(
         activeJobs[sessionId]?.getAndSet(null)?.cancel()
     }
 
-    fun registerJob(sessionId: String, job: Job) {
+    fun registerJob(
+        sessionId: String,
+        job: Job,
+    ) {
         activeJobs.getOrPut(sessionId) { AtomicReference(null) }.getAndSet(job)?.cancel()
         job.invokeOnCompletion {
             activeJobs[sessionId]?.compareAndSet(job, null)
         }
     }
 
-    suspend fun reply(sessionId: String, message: String): ChatResponse {
+    suspend fun reply(
+        sessionId: String,
+        message: String,
+    ): ChatResponse {
         var text = ""
         var metrics: GenerationMetrics? = null
         var mode = backendMode()
@@ -230,65 +247,77 @@ class ChatService(
         val mode = backend.label(snap.modelName)
         val system = messages.firstOrNull { it.first == "system" }?.second ?: systemPrompt
         val history = messages.filter { it.first == "user" || it.first == "assistant" }
-        val lastUser = history.lastOrNull { it.first == "user" }?.second
-            ?: error("At least one user message is required")
+        val lastUser =
+            history.lastOrNull { it.first == "user" }?.second
+                ?: error("At least one user message is required")
         val prior = if (history.lastOrNull()?.first == "user") history.dropLast(1) else history
 
         val started = System.nanoTime()
-        val response = when (backend) {
-            Backend.Metal -> {
-                val metal = tritonMetal.get()
-                    ?: error("Metal backend selected but no model is loaded.")
-                val chatMl = buildChatMlPromptFrom(system, prior, lastUser)
-                val result = metal.generateWithMetrics(
-                    promptOrChatMl = chatMl,
-                    maxTokens = maxTokens,
-                    temperature = temperature,
-                    includeMetrics = true,
-                )
-                val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
-                config.lastMetrics = metrics
-                ChatResponse(reply = result.reply, metrics = metrics, mode = mode)
+        val response =
+            when (backend) {
+                Backend.Metal -> {
+                    val metal =
+                        tritonMetal.get()
+                            ?: error("Metal backend selected but no model is loaded.")
+                    val chatMl = buildChatMlPromptFrom(system, prior, lastUser)
+                    val result =
+                        metal.generateWithMetrics(
+                            promptOrChatMl = chatMl,
+                            maxTokens = maxTokens,
+                            temperature = temperature,
+                            includeMetrics = true,
+                        )
+                    val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
+                    config.lastMetrics = metrics
+                    ChatResponse(reply = result.reply, metrics = metrics, mode = mode)
+                }
+
+                Backend.OpenAI -> {
+                    val reply =
+                        cloud.complete(
+                            baseUrl = "https://api.openai.com/v1",
+                            apiKey = snap.openAiApiKey!!,
+                            model = "gpt-4o-mini",
+                            systemPrompt = system,
+                            history = prior,
+                            userMessage = lastUser,
+                        )
+                    ChatResponse(reply = reply, mode = mode)
+                }
+
+                Backend.Groq -> {
+                    val reply =
+                        cloud.complete(
+                            baseUrl = "https://api.groq.com/openai/v1",
+                            apiKey = snap.groqApiKey!!,
+                            model = "llama-3.1-8b-instant",
+                            systemPrompt = system,
+                            history = prior,
+                            userMessage = lastUser,
+                        )
+                    ChatResponse(reply = reply, mode = mode)
+                }
+
+                Backend.Echo -> {
+                    ChatResponse(reply = "(echo) You said: $lastUser", mode = mode)
+                }
             }
-            Backend.OpenAI -> {
-                val reply = cloud.complete(
-                    baseUrl = "https://api.openai.com/v1",
-                    apiKey = snap.openAiApiKey!!,
-                    model = "gpt-4o-mini",
-                    systemPrompt = system,
-                    history = prior,
-                    userMessage = lastUser,
-                )
-                ChatResponse(reply = reply, mode = mode)
-            }
-            Backend.Groq -> {
-                val reply = cloud.complete(
-                    baseUrl = "https://api.groq.com/openai/v1",
-                    apiKey = snap.groqApiKey!!,
-                    model = "llama-3.1-8b-instant",
-                    systemPrompt = system,
-                    history = prior,
-                    userMessage = lastUser,
-                )
-                ChatResponse(reply = reply, mode = mode)
-            }
-            Backend.Echo -> {
-                ChatResponse(reply = "(echo) You said: $lastUser", mode = mode)
-            }
-        }
-        val promptTokens = response.metrics?.promptTokens
-            ?: estimateTokens(messages.joinToString(" ") { it.second })
-        val completionTokens = response.metrics?.generatedTokens
-            ?: estimateTokens(response.reply)
+        val promptTokens =
+            response.metrics?.promptTokens
+                ?: estimateTokens(messages.joinToString(" ") { it.second })
+        val completionTokens =
+            response.metrics?.generatedTokens
+                ?: estimateTokens(response.reply)
         meter.record(
             Usage(
                 backend = mode,
-                model = when (backend) {
-                    Backend.Metal -> snap.modelName.ifBlank { metalModelName() }
-                    Backend.OpenAI -> "gpt-4o-mini"
-                    Backend.Groq -> "llama-3.1-8b-instant"
-                    Backend.Echo -> "echo"
-                },
+                model =
+                    when (backend) {
+                        Backend.Metal -> snap.modelName.ifBlank { metalModelName() }
+                        Backend.OpenAI -> "gpt-4o-mini"
+                        Backend.Groq -> "llama-3.1-8b-instant"
+                        Backend.Echo -> "echo"
+                    },
                 promptTokens = promptTokens,
                 completionTokens = completionTokens,
                 latencyMs = (System.nanoTime() - started) / 1_000_000L,
@@ -297,17 +326,17 @@ class ChatService(
         return response
     }
 
-    private fun metalModelName(): String =
-        tritonMetal.get()?.modelName ?: "metal"
+    private fun metalModelName(): String = tritonMetal.get()?.modelName ?: "metal"
 
     fun metalOrNull(): TritonMetalService? = tritonMetal.get()
 
     fun listModelCapabilities(): List<Pair<String, String>> {
         val local = config.availableModels().map { it to config.modelCapability(it) }
-        val remote = provisioner.cache.list().map { entry ->
-            "${entry.manifest.modelId}@${entry.manifest.version}" to
-                config.modelCapability(entry.manifest.modelId, entry.repository)
-        }
+        val remote =
+            provisioner.cache.list().map { entry ->
+                "${entry.manifest.modelId}@${entry.manifest.version}" to
+                    config.modelCapability(entry.manifest.modelId, entry.repository)
+            }
         return local + remote
     }
 
@@ -315,134 +344,143 @@ class ChatService(
         system: String,
         history: List<Pair<String, String>>,
         userMessage: String,
-    ): String = buildString {
-        append("<|im_start|>system\n")
-        append(system)
-        append("<|im_end|>\n")
-        for ((role, text) in history) {
-            append("<|im_start|>").append(role).append('\n')
-            append(text)
+    ): String =
+        buildString {
+            append("<|im_start|>system\n")
+            append(system)
             append("<|im_end|>\n")
-        }
-        append("<|im_start|>user\n")
-        append(userMessage)
-        append("<|im_end|>\n")
-        append("<|im_start|>assistant\n")
-    }
-
-    fun streamReply(sessionId: String, message: String): Flow<StreamEvent> = flow {
-        val trimmed = message.trim()
-        require(trimmed.isNotBlank()) { "Message must not be blank." }
-
-        val snap = config.snapshot()
-        val load = progressFlow.value
-        if (load.state == "loading" && wantsMetal(snap)) {
-            emit(
-                StreamEvent(
-                    type = "error",
-                    message = load.message ?: "Local model is still loading…",
-                    hint = "Watch load progress, then send again.",
-                    mode = "loading",
-                ),
-            )
-            return@flow
-        }
-
-        val backend = resolveBackend(snap)
-        emit(StreamEvent(type = "status", mode = backend.label(snap.modelName)))
-
-        val history = sessions.computeIfAbsent(sessionId) { ArrayDeque() }
-
-        val started = System.nanoTime()
-        try {
-            var promptTokens = 0
-            var completionTokens = 0
-            var modelId = when (backend) {
-                Backend.Metal -> snap.modelName.ifBlank { metalModelName() }
-                Backend.OpenAI -> "gpt-4o-mini"
-                Backend.Groq -> "llama-3.1-8b-instant"
-                Backend.Echo -> "echo"
+            for ((role, text) in history) {
+                append("<|im_start|>").append(role).append('\n')
+                append(text)
+                append("<|im_end|>\n")
             }
-            when (backend) {
-                Backend.Metal -> {
-                    val metal = tritonMetal.get()
-                        ?: error("Metal backend selected but no model is loaded.")
-                    val chatMl = synchronized(history) { buildChatMlPrompt(history, trimmed) }
-                    val result = metal.generateWithMetrics(chatMl, includeMetrics = true)
-                    currentCoroutineContext().ensureActive()
-                    val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
-                    config.lastMetrics = metrics
-                    promptTokens = metrics.promptTokens ?: estimateTokens(trimmed)
-                    completionTokens = metrics.generatedTokens ?: estimateTokens(result.reply)
-                    modelId = metal.modelName
-                    emitChunks(result.reply)
-                    emit(StreamEvent(type = "metrics", metrics = metrics))
-                    synchronized(history) { appendTurn(history, trimmed, result.reply) }
-                }
-
-                Backend.OpenAI -> {
-                    val reply = cloud.complete(
-                        baseUrl = "https://api.openai.com/v1",
-                        apiKey = snap.openAiApiKey!!,
-                        model = "gpt-4o-mini",
-                        systemPrompt = systemPrompt,
-                        history = synchronized(history) { history.toList() },
-                        userMessage = trimmed,
-                    )
-                    currentCoroutineContext().ensureActive()
-                    promptTokens = estimateTokens(trimmed)
-                    completionTokens = estimateTokens(reply)
-                    emitChunks(reply)
-                    synchronized(history) { appendTurn(history, trimmed, reply) }
-                }
-
-                Backend.Groq -> {
-                    val reply = cloud.complete(
-                        baseUrl = "https://api.groq.com/openai/v1",
-                        apiKey = snap.groqApiKey!!,
-                        model = "llama-3.1-8b-instant",
-                        systemPrompt = systemPrompt,
-                        history = synchronized(history) { history.toList() },
-                        userMessage = trimmed,
-                    )
-                    currentCoroutineContext().ensureActive()
-                    promptTokens = estimateTokens(trimmed)
-                    completionTokens = estimateTokens(reply)
-                    emitChunks(reply)
-                    synchronized(history) { appendTurn(history, trimmed, reply) }
-                }
-
-                Backend.Echo -> {
-                    val reply = "(echo) You said: $trimmed"
-                    promptTokens = estimateTokens(trimmed)
-                    completionTokens = estimateTokens(reply)
-                    emitChunks(reply)
-                    synchronized(history) { appendTurn(history, trimmed, reply) }
-                }
-            }
-            meter.record(
-                Usage(
-                    backend = backend.label(snap.modelName),
-                    model = modelId,
-                    promptTokens = promptTokens,
-                    completionTokens = completionTokens,
-                    latencyMs = (System.nanoTime() - started) / 1_000_000L,
-                ),
-            )
-            emit(StreamEvent(type = "done"))
-        } catch (_: CancellationException) {
-            emit(
-                StreamEvent(
-                    type = "error",
-                    message = "Generation stopped.",
-                    hint = "Send a new message whenever you're ready.",
-                ),
-            )
-        } catch (error: Exception) {
-            val (msg, hint) = ConnectionHints.forThrowable(error)
-            emit(StreamEvent(type = "error", message = msg, hint = hint))
+            append("<|im_start|>user\n")
+            append(userMessage)
+            append("<|im_end|>\n")
+            append("<|im_start|>assistant\n")
         }
-    }.onCompletion { /* job cleanup via registerJob */ }
+
+    fun streamReply(
+        sessionId: String,
+        message: String,
+    ): Flow<StreamEvent> =
+        flow {
+            val trimmed = message.trim()
+            require(trimmed.isNotBlank()) { "Message must not be blank." }
+
+            val snap = config.snapshot()
+            val load = progressFlow.value
+            if (load.state == "loading" && wantsMetal(snap)) {
+                emit(
+                    StreamEvent(
+                        type = "error",
+                        message = load.message ?: "Local model is still loading…",
+                        hint = "Watch load progress, then send again.",
+                        mode = "loading",
+                    ),
+                )
+                return@flow
+            }
+
+            val backend = resolveBackend(snap)
+            emit(StreamEvent(type = "status", mode = backend.label(snap.modelName)))
+
+            val history = sessions.computeIfAbsent(sessionId) { ArrayDeque() }
+
+            val started = System.nanoTime()
+            try {
+                var promptTokens = 0
+                var completionTokens = 0
+                var modelId =
+                    when (backend) {
+                        Backend.Metal -> snap.modelName.ifBlank { metalModelName() }
+                        Backend.OpenAI -> "gpt-4o-mini"
+                        Backend.Groq -> "llama-3.1-8b-instant"
+                        Backend.Echo -> "echo"
+                    }
+                when (backend) {
+                    Backend.Metal -> {
+                        val metal =
+                            tritonMetal.get()
+                                ?: error("Metal backend selected but no model is loaded.")
+                        val chatMl = synchronized(history) { buildChatMlPrompt(history, trimmed) }
+                        val result = metal.generateWithMetrics(chatMl, includeMetrics = true)
+                        currentCoroutineContext().ensureActive()
+                        val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
+                        config.lastMetrics = metrics
+                        promptTokens = metrics.promptTokens ?: estimateTokens(trimmed)
+                        completionTokens = metrics.generatedTokens ?: estimateTokens(result.reply)
+                        modelId = metal.modelName
+                        emitChunks(result.reply)
+                        emit(StreamEvent(type = "metrics", metrics = metrics))
+                        synchronized(history) { appendTurn(history, trimmed, result.reply) }
+                    }
+
+                    Backend.OpenAI -> {
+                        val reply =
+                            cloud.complete(
+                                baseUrl = "https://api.openai.com/v1",
+                                apiKey = snap.openAiApiKey!!,
+                                model = "gpt-4o-mini",
+                                systemPrompt = systemPrompt,
+                                history = synchronized(history) { history.toList() },
+                                userMessage = trimmed,
+                            )
+                        currentCoroutineContext().ensureActive()
+                        promptTokens = estimateTokens(trimmed)
+                        completionTokens = estimateTokens(reply)
+                        emitChunks(reply)
+                        synchronized(history) { appendTurn(history, trimmed, reply) }
+                    }
+
+                    Backend.Groq -> {
+                        val reply =
+                            cloud.complete(
+                                baseUrl = "https://api.groq.com/openai/v1",
+                                apiKey = snap.groqApiKey!!,
+                                model = "llama-3.1-8b-instant",
+                                systemPrompt = systemPrompt,
+                                history = synchronized(history) { history.toList() },
+                                userMessage = trimmed,
+                            )
+                        currentCoroutineContext().ensureActive()
+                        promptTokens = estimateTokens(trimmed)
+                        completionTokens = estimateTokens(reply)
+                        emitChunks(reply)
+                        synchronized(history) { appendTurn(history, trimmed, reply) }
+                    }
+
+                    Backend.Echo -> {
+                        val reply = "(echo) You said: $trimmed"
+                        promptTokens = estimateTokens(trimmed)
+                        completionTokens = estimateTokens(reply)
+                        emitChunks(reply)
+                        synchronized(history) { appendTurn(history, trimmed, reply) }
+                    }
+                }
+                meter.record(
+                    Usage(
+                        backend = backend.label(snap.modelName),
+                        model = modelId,
+                        promptTokens = promptTokens,
+                        completionTokens = completionTokens,
+                        latencyMs = (System.nanoTime() - started) / 1_000_000L,
+                    ),
+                )
+                emit(StreamEvent(type = "done"))
+            } catch (_: CancellationException) {
+                emit(
+                    StreamEvent(
+                        type = "error",
+                        message = "Generation stopped.",
+                        hint = "Send a new message whenever you're ready.",
+                    ),
+                )
+            } catch (error: Exception) {
+                val (msg, hint) = ConnectionHints.forThrowable(error)
+                emit(StreamEvent(type = "error", message = msg, hint = hint))
+            }
+        }.onCompletion { /* job cleanup via registerJob */ }
 
     private suspend fun kotlinx.coroutines.flow.FlowCollector<StreamEvent>.emitChunks(text: String) {
         if (text.isEmpty()) {
@@ -458,7 +496,10 @@ class ChatService(
         }
     }
 
-    private fun nextChunkEnd(text: String, start: Int): Int {
+    private fun nextChunkEnd(
+        text: String,
+        start: Int,
+    ): Int {
         val soft = minOf(start + 16, text.length)
         if (soft == text.length) return soft
         val space = text.indexOf(' ', soft)
@@ -478,20 +519,21 @@ class ChatService(
     private fun buildChatMlPrompt(
         history: Iterable<Pair<String, String>>,
         userMessage: String,
-    ): String = buildString {
-        append("<|im_start|>system\n")
-        append(systemPrompt)
-        append("<|im_end|>\n")
-        for ((role, text) in history) {
-            append("<|im_start|>").append(role).append('\n')
-            append(text)
+    ): String =
+        buildString {
+            append("<|im_start|>system\n")
+            append(systemPrompt)
             append("<|im_end|>\n")
+            for ((role, text) in history) {
+                append("<|im_start|>").append(role).append('\n')
+                append(text)
+                append("<|im_end|>\n")
+            }
+            append("<|im_start|>user\n")
+            append(userMessage)
+            append("<|im_end|>\n")
+            append("<|im_start|>assistant\n")
         }
-        append("<|im_start|>user\n")
-        append(userMessage)
-        append("<|im_end|>\n")
-        append("<|im_start|>assistant\n")
-    }
 
     private fun wantsMetal(snap: RuntimeConfig.State): Boolean =
         snap.preferredBackend == PreferredBackend.Auto ||
@@ -499,19 +541,35 @@ class ChatService(
 
     private fun resolveBackend(snap: RuntimeConfig.State): Backend {
         fun metalOk() = tritonMetal.get() != null
+
         fun openAiOk() = !snap.openAiApiKey.isNullOrBlank()
+
         fun groqOk() = !snap.groqApiKey.isNullOrBlank()
 
         return when (snap.preferredBackend) {
-            PreferredBackend.TritonMetal -> if (metalOk()) Backend.Metal else Backend.Echo
-            PreferredBackend.OpenAI -> if (openAiOk()) Backend.OpenAI else Backend.Echo
-            PreferredBackend.Groq -> if (groqOk()) Backend.Groq else Backend.Echo
-            PreferredBackend.Echo -> Backend.Echo
-            PreferredBackend.Auto -> when {
-                metalOk() -> Backend.Metal
-                openAiOk() -> Backend.OpenAI
-                groqOk() -> Backend.Groq
-                else -> Backend.Echo
+            PreferredBackend.TritonMetal -> {
+                if (metalOk()) Backend.Metal else Backend.Echo
+            }
+
+            PreferredBackend.OpenAI -> {
+                if (openAiOk()) Backend.OpenAI else Backend.Echo
+            }
+
+            PreferredBackend.Groq -> {
+                if (groqOk()) Backend.Groq else Backend.Echo
+            }
+
+            PreferredBackend.Echo -> {
+                Backend.Echo
+            }
+
+            PreferredBackend.Auto -> {
+                when {
+                    metalOk() -> Backend.Metal
+                    openAiOk() -> Backend.OpenAI
+                    groqOk() -> Backend.Groq
+                    else -> Backend.Echo
+                }
             }
         }
     }
@@ -541,8 +599,12 @@ class ChatService(
             return "Cloud/echo backend selected; local Metal unloaded."
         }
 
-        val repo = java.nio.file.Path.of(modelRepositoryPath ?: config.modelRoot().toString())
-            .toAbsolutePath().normalize().toString()
+        val repo =
+            java.nio.file.Path
+                .of(modelRepositoryPath ?: config.modelRoot().toString())
+                .toAbsolutePath()
+                .normalize()
+                .toString()
         val targetName = modelName?.takeIf { it.isNotBlank() }
         val requestedVersion = snap.modelVersion
         val current = tritonMetal.get()
@@ -577,44 +639,53 @@ class ChatService(
             loadedRemote.set(null)
 
             // Remote provisioning happens in the resolve stage, before Triton sees any path.
-            val provisioned = try {
-                provisioner.provision(
-                    localRepository = java.nio.file.Path.of(repo),
-                    modelName = targetName,
-                    version = requestedVersion,
-                    allowDownload = reason != "startup",
-                    onProgress = { update ->
-                        if (generation == loadGeneration.get()) publish(builder.applyUpdate(update))
-                    },
-                    cancelled = { generation != loadGeneration.get() },
-                )
-            } catch (t: Throwable) {
-                if (generation == loadGeneration.get()) {
-                    builder.error = t.message ?: "Model provisioning failed."
-                    publish(
-                        builder.snapshot(
-                            state = "failed",
-                            overrideMessage = builder.error,
-                            lastLoadMs = builder.elapsedMs(),
-                        ),
+            val provisioned =
+                try {
+                    provisioner.provision(
+                        localRepository =
+                            java.nio.file.Path
+                                .of(repo),
+                        modelName = targetName,
+                        version = requestedVersion,
+                        allowDownload = reason != "startup",
+                        onProgress = { update ->
+                            if (generation == loadGeneration.get()) publish(builder.applyUpdate(update))
+                        },
+                        cancelled = { generation != loadGeneration.get() },
                     )
+                } catch (t: Throwable) {
+                    if (generation == loadGeneration.get()) {
+                        builder.error = t.message ?: "Model provisioning failed."
+                        publish(
+                            builder.snapshot(
+                                state = "failed",
+                                overrideMessage = builder.error,
+                                lastLoadMs = builder.elapsedMs(),
+                            ),
+                        )
+                    }
+                    return@execute
                 }
-                return@execute
-            }
             if (provisioned != null) {
                 if (generation != loadGeneration.get()) return@execute
                 loadedRemote.set(provisioned)
             }
-            val effectiveRepo = (provisioned?.repository ?: java.nio.file.Path.of(repo)).toAbsolutePath().toString()
+            val effectiveRepo =
+                (
+                    provisioned?.repository ?: java.nio.file.Path
+                        .of(repo)
+                ).toAbsolutePath().toString()
             val effectiveName = provisioned?.modelName ?: targetName
-            val created = TritonMetalService.tryCreateFromEnvironment(
-                explicitModelRepo = effectiveRepo,
-                modelName = effectiveName,
-                onProgress = TritonLoadProgress { update ->
-                    if (generation != loadGeneration.get()) return@TritonLoadProgress
-                    publish(builder.applyUpdate(update).copy(modelName = targetName ?: builder.snapshot("loading").modelName))
-                },
-            )
+            val created =
+                TritonMetalService.tryCreateFromEnvironment(
+                    explicitModelRepo = effectiveRepo,
+                    modelName = effectiveName,
+                    onProgress =
+                        TritonLoadProgress { update ->
+                            if (generation != loadGeneration.get()) return@TritonLoadProgress
+                            publish(builder.applyUpdate(update).copy(modelName = targetName ?: builder.snapshot("loading").modelName))
+                        },
+                )
             if (generation != loadGeneration.get()) {
                 created?.close()
                 return@execute
@@ -633,15 +704,16 @@ class ChatService(
 
             // Warmup before advertising ready so first user Send is not a cold hitch.
             publish(
-                builder.applyUpdate(
-                    TritonLoadUpdate(
-                        stage = "warmup",
-                        message = "Warming up `${created.modelName}`…",
-                        percent = 95,
-                        totalBytes = created.totalWeightBytes.takeIf { it > 0L },
-                        bytesLoaded = created.totalWeightBytes.takeIf { it > 0L },
-                    ),
-                ).copy(modelName = created.modelName),
+                builder
+                    .applyUpdate(
+                        TritonLoadUpdate(
+                            stage = "warmup",
+                            message = "Warming up `${created.modelName}`…",
+                            percent = 95,
+                            totalBytes = created.totalWeightBytes.takeIf { it > 0L },
+                            bytesLoaded = created.totalWeightBytes.takeIf { it > 0L },
+                        ),
+                    ).copy(modelName = created.modelName),
             )
             try {
                 runBlocking {
@@ -657,11 +729,12 @@ class ChatService(
                 if (generation != loadGeneration.get()) return@execute
                 builder.error = t.message ?: "Warmup inference failed."
                 publish(
-                    builder.snapshot(
-                        state = "failed",
-                        overrideMessage = "Model loaded but warmup failed.",
-                        lastLoadMs = builder.elapsedMs(),
-                    ).copy(modelName = created.modelName),
+                    builder
+                        .snapshot(
+                            state = "failed",
+                            overrideMessage = "Model loaded but warmup failed.",
+                            lastLoadMs = builder.elapsedMs(),
+                        ).copy(modelName = created.modelName),
                 )
                 return@execute
             }
@@ -674,16 +747,17 @@ class ChatService(
             val elapsed = builder.elapsedMs()
             lastModelLoadMs.set(elapsed)
             publish(
-                builder.snapshot(
-                    state = "ready",
-                    overrideMessage = "Model `${created.modelName}` ready.",
-                    lastLoadMs = elapsed,
-                ).copy(
-                    modelName = created.modelName,
-                    totalBytes = created.totalWeightBytes.takeIf { it > 0L },
-                    bytesLoaded = created.totalWeightBytes.takeIf { it > 0L },
-                    percent = 100,
-                ),
+                builder
+                    .snapshot(
+                        state = "ready",
+                        overrideMessage = "Model `${created.modelName}` ready.",
+                        lastLoadMs = elapsed,
+                    ).copy(
+                        modelName = created.modelName,
+                        totalBytes = created.totalWeightBytes.takeIf { it > 0L },
+                        bytesLoaded = created.totalWeightBytes.takeIf { it > 0L },
+                        percent = 100,
+                    ),
             )
         }
 
@@ -703,13 +777,18 @@ class ChatService(
     }
 
     private enum class Backend {
-        Metal, OpenAI, Groq, Echo;
+        Metal,
+        OpenAI,
+        Groq,
+        Echo,
+        ;
 
-        fun label(modelName: String): String = when (this) {
-            Metal -> "triton-metal ($modelName)"
-            OpenAI -> "openai"
-            Groq -> "groq"
-            Echo -> "echo"
-        }
+        fun label(modelName: String): String =
+            when (this) {
+                Metal -> "triton-metal ($modelName)"
+                OpenAI -> "openai"
+                Groq -> "groq"
+                Echo -> "echo"
+            }
     }
 }

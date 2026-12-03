@@ -21,10 +21,11 @@ import kotlin.test.assertTrue
 class S3ModelArtifactStoreTest {
     private val objects = mutableMapOf<String, ByteArray>()
     private var rejectSigned = true
-    private val server = HttpServer.create(InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0).also {
-        it.createContext("/") { exchange -> handle(exchange) }
-        it.start()
-    }
+    private val server =
+        HttpServer.create(InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0).also {
+            it.createContext("/") { exchange -> handle(exchange) }
+            it.start()
+        }
 
     private fun handle(exchange: HttpExchange) {
         exchange.use { call ->
@@ -33,7 +34,10 @@ class S3ModelArtifactStoreTest {
                 return
             }
             // Path-style URL: /<bucket>/<key>. Store objects by key.
-            val key = call.requestURI.path.removePrefix("/").substringAfter('/')
+            val key =
+                call.requestURI.path
+                    .removePrefix("/")
+                    .substringAfter('/')
             val body = objects[key]
             if (body == null) {
                 call.sendResponseHeaders(404, -1)
@@ -47,12 +51,13 @@ class S3ModelArtifactStoreTest {
     @AfterTest
     fun stop() = server.stop(0)
 
-    private fun config(): ModelStoreConfig = ModelStoreConfig(
-        endpointUrl = "http://127.0.0.1:${server.address.port}",
-        region = "us-east-1",
-        bucket = "models",
-        credentialMode = CredentialMode.Anonymous,
-    )
+    private fun config(): ModelStoreConfig =
+        ModelStoreConfig(
+            endpointUrl = "http://127.0.0.1:${server.address.port}",
+            region = "us-east-1",
+            bucket = "models",
+            credentialMode = CredentialMode.Anonymous,
+        )
 
     @Test
     fun readsIndexManifestAndStreamsWithoutSigning() {
@@ -67,13 +72,15 @@ class S3ModelArtifactStoreTest {
 
         ModelStoreConfig.run {
             S3ModelArtifactStore(config()).use { store ->
-                val index = kotlinx.coroutines.runBlocking {
-                    ModelArtifacts.parseIndex(store.index())
-                }
+                val index =
+                    kotlinx.coroutines.runBlocking {
+                        ModelArtifacts.parseIndex(store.index())
+                    }
                 assertEquals(listOf("tiny"), index.models.map { it.id })
-                val parsed = kotlinx.coroutines.runBlocking {
-                    ModelArtifacts.parseManifest(store.manifest("tiny", "1.0.0"))
-                }
+                val parsed =
+                    kotlinx.coroutines.runBlocking {
+                        ModelArtifacts.parseManifest(store.manifest("tiny", "1.0.0"))
+                    }
                 assertEquals(manifest, parsed)
 
                 val destination = Files.createTempFile("download", "bin").also(Files::delete)
@@ -97,11 +104,12 @@ class S3ModelArtifactStoreTest {
 
         S3ModelArtifactStore(config()).use { store ->
             val destination = Files.createTempFile("download", "bin").also(Files::delete)
-            val error = assertFailsWith<IllegalArgumentException> {
-                kotlinx.coroutines.runBlocking {
-                    store.download("tiny", "1.0.0", file, destination) {}
+            val error =
+                assertFailsWith<IllegalArgumentException> {
+                    kotlinx.coroutines.runBlocking {
+                        store.download("tiny", "1.0.0", file, destination) {}
+                    }
                 }
-            }
             assertTrue(error.message!!.contains("Truncated") || error.message!!.contains("size"), error.message)
         }
     }

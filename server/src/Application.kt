@@ -55,10 +55,11 @@ fun main() {
 }
 
 fun Application.module(
-    runtime: KInferRuntime = KInferRuntime.start(
-        config = KInferConfig(backend = PreferredBackend.Echo),
-        startMetalAsync = false,
-    ),
+    runtime: KInferRuntime =
+        KInferRuntime.start(
+            config = KInferConfig(backend = PreferredBackend.Echo),
+            startMetalAsync = false,
+        ),
 ) {
     module(runtime.chat, runtime.openAiCompat(), onClose = { runtime.close() })
 }
@@ -68,10 +69,11 @@ fun Application.module(
     openAi: OpenAiCompatService = OpenAiCompatService(chat),
     onClose: () -> Unit = { chat.close() },
 ) {
-    val json = Json {
-        encodeDefaults = true
-        ignoreUnknownKeys = true
-    }
+    val json =
+        Json {
+            encodeDefaults = true
+            ignoreUnknownKeys = true
+        }
 
     monitor.subscribe(ApplicationStopped) {
         onClose()
@@ -152,12 +154,13 @@ fun Application.module(
             }
             call.respondTextWriter(contentType = ContentType.Application.Json) {
                 coroutineScope {
-                    val job = launch {
-                        chat.streamReply(request.sessionId, request.message).collect { event ->
-                            appendLine(json.encodeToString(StreamEvent.serializer(), event))
-                            flush()
+                    val job =
+                        launch {
+                            chat.streamReply(request.sessionId, request.message).collect { event ->
+                                appendLine(json.encodeToString(StreamEvent.serializer(), event))
+                                flush()
+                            }
                         }
-                    }
                     chat.registerJob(request.sessionId, job)
                     job.join()
                 }
@@ -169,11 +172,12 @@ fun Application.module(
                 call.respond(openAi.listModels())
             }
             get("/models/{id}") {
-                val id = call.parameters["id"]
-                    ?: return@get call.respond(
-                        HttpStatusCode.BadRequest,
-                        OpenAiErrorResponse(OpenAiErrorBody("Missing model id")),
-                    )
+                val id =
+                    call.parameters["id"]
+                        ?: return@get call.respond(
+                            HttpStatusCode.BadRequest,
+                            OpenAiErrorResponse(OpenAiErrorBody("Missing model id")),
+                        )
                 val model = openAi.getModel(id)
                 if (model == null) {
                     call.respond(
@@ -237,11 +241,12 @@ fun Application.module(
                 }
             }
             get("/responses/{id}") {
-                val id = call.parameters["id"]
-                    ?: return@get call.respond(
-                        HttpStatusCode.BadRequest,
-                        OpenAiErrorResponse(OpenAiErrorBody("Missing response id")),
-                    )
+                val id =
+                    call.parameters["id"]
+                        ?: return@get call.respond(
+                            HttpStatusCode.BadRequest,
+                            OpenAiErrorResponse(OpenAiErrorBody("Missing response id")),
+                        )
                 val found = openAi.getResponse(id)
                 if (found == null) {
                     call.respond(
@@ -301,11 +306,12 @@ internal fun metalRuntime(
     meter: Meter = Meter.None,
 ): KInferRuntime =
     KInferRuntime.start(
-        config = KInferConfig(
-            backend = PreferredBackend.Auto,
-            modelName = triton.modelName,
-            modelRepositoryPath = triton.repositoryPath,
-        ),
+        config =
+            KInferConfig(
+                backend = PreferredBackend.Auto,
+                modelName = triton.modelName,
+                modelRepositoryPath = triton.repositoryPath,
+            ),
         meter = meter,
         initialTritonMetal = triton,
         startMetalAsync = false,
