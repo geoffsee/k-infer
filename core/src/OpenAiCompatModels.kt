@@ -18,7 +18,7 @@ data class OpenAiModel(
     val `object`: String = "model",
     val created: Long = 0L,
     @SerialName("owned_by") val ownedBy: String = "k-infer",
-    /** Non-standard hint: chat | embed | image */
+    /** Materialized capabilities: chat, embed, image. Bucket entries: unknown (packaged) or snapshot (raw). */
     val capability: String = "chat",
 )
 

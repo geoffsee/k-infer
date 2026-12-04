@@ -47,6 +47,8 @@ class ChatClient(
 
     suspend fun health(): ServerHealthResponse = http.get("$baseUrl/health").body()
 
+    suspend fun models(): OpenAiModelList = http.get("$baseUrl/v1/models").body()
+
     suspend fun applySettings(request: RuntimeSettingsRequest): RuntimeSettingsResponse =
         http
             .post("$baseUrl/settings") {

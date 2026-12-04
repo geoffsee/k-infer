@@ -30,6 +30,10 @@ internal class MockChat : AutoCloseable {
                         json.encodeToString(ServerHealthResponse.serializer(), health)
                     }
 
+                    "/v1/models" -> {
+                        """{"data":[{"id":"published@v1","capability":"unknown"},{"id":"raw","capability":"snapshot"}]}"""
+                    }
+
                     "/chat/stream" -> {
                         chatStream
                     }

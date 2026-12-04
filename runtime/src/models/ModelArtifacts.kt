@@ -12,7 +12,6 @@ import java.security.MessageDigest
 internal const val MAX_MODEL_MANIFEST_BYTES = 1024 * 1024
 internal const val MAX_MODEL_FILES = 10_000
 internal const val MAX_MODEL_FILE_BYTES = 128L * 1024 * 1024 * 1024
-internal const val MODEL_INDEX_KEY = "model-store.json"
 internal const val MODEL_MANIFEST_NAME = "artifact.json"
 
 private const val MAX_SEGMENT_LENGTH = 128
@@ -38,53 +37,14 @@ internal fun splitModelRef(ref: String): Pair<String, String?> {
     return if (at < 0) ref to null else ref.substring(0, at) to ref.substring(at + 1).takeIf { it.isNotEmpty() }
 }
 
-/** `<prefix>/model-store.json`: explicit model/version listing. No version is inferred from S3 listings. */
-@Serializable
-data class ModelIndex(
-    val models: List<ModelIndexEntry>,
-) {
-    fun resolveVersion(
-        modelId: String,
-        requested: String?,
-    ): String {
-        val model =
-            models.singleOrNull { it.id == modelId }
-                ?: throw IllegalArgumentException("Model `$modelId` is not in the model-store index")
-        if (requested != null) {
-            require(model.versions.any { it.version == requested }) { "Model `$modelId` has no version `$requested` in the index" }
-            return requested
-        }
-        val defaults = model.versions.filter { it.default }
-        require(defaults.size == 1) { "Model `$modelId` has no single default version; select a version explicitly" }
-        return defaults.single().version
-    }
-
-    fun validate() {
-        require(models.map { it.id }.toSet().size == models.size) { "Duplicate model IDs in index" }
-        models.forEach { m ->
-            requireSafeModelSegment("id", m.id)
-            m.versions.forEach { requireSafeModelSegment("version", it.version) }
-            require(
-                m.versions
-                    .map { it.version }
-                    .toSet()
-                    .size == m.versions.size,
-            ) { "Duplicate versions for `${m.id}`" }
-        }
-    }
-}
-
-@Serializable
-data class ModelIndexEntry(
+/** One model location discovered from an S3 object key. */
+data class StoredModel(
     val id: String,
-    val versions: List<ModelIndexVersion>,
-)
-
-@Serializable
-data class ModelIndexVersion(
-    val version: String,
-    val default: Boolean = false,
-)
+    val version: String?,
+    val snapshot: Boolean = false,
+) {
+    val ref: String get() = version?.let { "$id@$it" } ?: id
+}
 
 /** `<prefix>/<id>/<version>/artifact.json`: immutable description of one model version. */
 @Serializable
@@ -129,11 +89,6 @@ internal fun safeModelPath(value: String): Path {
 }
 
 object ModelArtifacts {
-    fun parseIndex(bytes: ByteArray): ModelIndex {
-        require(bytes.size <= MAX_MODEL_MANIFEST_BYTES) { "Model-store index exceeds size limit" }
-        return modelJson.decodeFromString<ModelIndex>(bytes.decodeToString()).also { it.validate() }
-    }
-
     fun parseManifest(bytes: ByteArray): ModelArtifactManifest {
         require(bytes.size <= MAX_MODEL_MANIFEST_BYTES) { "Model artifact manifest exceeds size limit" }
         return modelJson.decodeFromString<ModelArtifactManifest>(bytes.decodeToString()).also { it.validate() }
@@ -173,7 +128,7 @@ internal class VerifyingOutputStream(
 
 /** Remote artifact source. Knows nothing about credentials resolution, caching, or Triton. */
 interface ModelArtifactStore : AutoCloseable {
-    suspend fun index(): ByteArray
+    suspend fun listModels(): List<StoredModel>
 
     suspend fun manifest(
         modelId: String,

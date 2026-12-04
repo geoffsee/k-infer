@@ -161,18 +161,20 @@ private fun StatusStrip(state: ChatState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            val models = state.health?.availableModels.orEmpty()
-            if (models.isNotEmpty()) {
+            val models = (state.health?.availableModels.orEmpty() + state.listedModels.map { it.id }).distinct()
+            if (state.health != null) {
                 OutlinedButton(
-                    onClick = { state.modelMenuOpen = true },
+                    onClick = state::openModelMenu,
                     enabled = state.liveLoad?.state != "loading",
                 ) {
                     Text("Model: ${state.health?.selectedModel ?: "—"}")
                 }
                 DropdownMenu(expanded = state.modelMenuOpen, onDismissRequest = { state.modelMenuOpen = false }) {
                     models.forEach { model ->
+                        val snapshot = state.listedModels.any { it.id == model && it.capability == "snapshot" }
                         DropdownMenuItem(
-                            text = { Text(model) },
+                            enabled = !snapshot,
+                            text = { Text(if (snapshot) "$model (snapshot only)" else model) },
                             onClick = { state.selectModel(model) },
                         )
                     }

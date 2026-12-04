@@ -53,7 +53,7 @@ class ModelProvisioner(
                 check(allowDownload) {
                     "Model `$name` is not cached. Select it through /settings to download it from the model store."
                 }
-                onProgress(TritonLoadUpdate("resolve", "Reading model-store index for `$name`…", 2))
+                onProgress(TritonLoadUpdate("resolve", "Resolving `$name`…", 2))
                 openStore(store).use { remote -> provisionRemote(remote, name, version, DownloadProgress(onProgress, cancelled)) }
             }
         }
@@ -71,7 +71,13 @@ class ModelProvisioner(
         version: String?,
         progress: DownloadProgress,
     ): ProvisionedModel {
-        val resolved = version ?: ModelArtifacts.parseIndex(runBlocking { remote.index() }).resolveVersion(name, null)
+        val resolved =
+            version ?: runBlocking {
+                val matches = remote.listModels().filter { it.id == name && !it.snapshot }
+                require(matches.isNotEmpty()) { "No published artifact for `$name` in the configured bucket prefix" }
+                require(matches.size == 1) { "Multiple versions of `$name` are available; select a version explicitly" }
+                requireNotNull(matches.single().version)
+            }
         cache.find(name, resolved)?.let {
             if (version == null) cache.recordDefault(name, resolved)
             return it.provisioned()

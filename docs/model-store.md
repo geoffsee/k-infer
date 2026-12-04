@@ -27,7 +27,7 @@ credential-profile = model-reader
 
 These are examples, not live infrastructure values. The code accepts HTTP endpoints for local/trusted setups; use HTTPS for remote access.
 
-`endpoint`, `region`, and `bucket` are always required. `prefix` (default `models`) locates the index and artifacts. Unknown keys are rejected, and values are trimmed.
+`endpoint`, `region`, and `bucket` are always required. `prefix` (default `models`) limits discovery to that key prefix. Set `prefix =` to list the entire bucket. Unknown keys are rejected, and values are trimmed.
 
 ## Credential modes
 
@@ -45,15 +45,14 @@ Use a read-only profile scoped to the required bucket/prefix. Endpoint configura
 
 ## Remote artifact layout
 
-The store holds one explicit index object and per-version artifacts:
+Remote discovery uses paginated S3 ListObjectsV2 requests. The client needs bucket listing permission. A published version has these keys:
 
 ```text
-<prefix>/model-store.json                       # index: model IDs, versions, default markers
 <prefix>/<modelId>/<version>/artifact.json      # manifest: file list, sizes, SHA-256 hashes
 <prefix>/<modelId>/<version>/files/...          # the actual model files
 ```
 
-A model ID is a single safe path segment; a version is an opaque safe string (no traversal, separators, or leading dot). `artifact.json` must include `config.pbtxt`, is capped at 1 MiB, and each listed file is capped at 128 GiB. File paths must stay under the model root and be unique. No version is ever inferred from bucket listings, and there is no "latest" fallback: an unversioned selection resolves to the index entry marked `default`, or fails asking for an explicit version.
+A model ID is a single safe path segment; a version is an opaque safe string (no traversal, separators, or leading dot). `artifact.json` must include `config.pbtxt`, is capped at 1 MiB, and each listed file is capped at 128 GiB. File paths must stay under the model root and be unique. An uncached unversioned load selects the sole published version. When several versions exist, select one explicitly.
 
 ## Cache and provisioning
 
@@ -80,7 +79,7 @@ An existing but malformed default file is an error, not silently ignored. This c
 
 - `POST /settings` accepts an optional `modelVersion`. Omitting it retains the previous value; a version change reloads the model.
 - `/model/load/stream` reports download progress (`bytesLoaded`, `totalBytes`, `etaMs`) during the `resolve` stage.
-- `/health.availableModels` and `GET /v1/models` list local models plus cached remote versions (`modelId@version`). No remote network listing happens by default.
+- `GET /v1/models` and the model picker list bucket contents on demand alongside local and cached models. Uncached artifacts appear as `modelId@version`. A raw checkpoint identified by `config.json` appears as a snapshot and requires packaging before Triton can load it. Health checks use only local and cached information.
 - Remote model capability (chat/embed/image) comes from the materialized `config.pbtxt`.
 
 ## Client behavior

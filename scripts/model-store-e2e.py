@@ -2,6 +2,9 @@
 """End-to-end check: /settings loads a model-store artifact into the verified cache
 and Triton receives the materialized local repository. Offline reuse is verified by
 stopping the store server. Run from the repository root."""
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from xml.etree import ElementTree as ET
 import hashlib, json, os, shutil, subprocess, sys, time, urllib.request, http.server, socketserver, threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,13 +32,27 @@ def seed():
     os.makedirs(os.path.dirname(mkey), exist_ok=True)
     mbody = json.dumps(manifest).encode()
     open(mkey, "wb").write(mbody)
-    index = {"models": [{"id": MODEL, "versions": [{"version": VERSION, "default": True}]}]}
-    ikey = f"{STORE_DIR}/{BUCKET}/{PREFIX}/model-store.json"
-    open(ikey, "wb").write(json.dumps(index).encode())
 
 class Handler(http.server.SimpleHTTPRequestHandler):
-    def translate_path(self, path):
-        return super().translate_path(path)
+    def do_GET(self):
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        if url.path.rstrip("/") != "/" + BUCKET or query.get("list-type") != ["2"]:
+            return super().do_GET()
+        listing = ET.Element("ListBucketResult")
+        ET.SubElement(listing, "IsTruncated").text = "false"
+        base = Path(STORE_DIR, BUCKET)
+        prefix = query.get("prefix", [""])[0]
+        for path in base.rglob("*"):
+            key = path.relative_to(base).as_posix()
+            if path.is_file() and key.startswith(prefix):
+                ET.SubElement(ET.SubElement(listing, "Contents"), "Key").text = key
+        body = ET.tostring(listing)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, *a): pass
 
 def serve():
@@ -91,6 +108,8 @@ def main():
             try: get("/health"); break
             except Exception: time.sleep(1)
         else: sys.exit("server did not start")
+
+        assert any(m["id"] == f"{MODEL}@{VERSION}" for m in get("/v1/models")["data"])
 
         # Explicit load through settings; downloads because reason != startup.
         resp = post("/settings", {"modelName": MODEL})

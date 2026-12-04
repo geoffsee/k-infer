@@ -4,22 +4,24 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.gsio.kkt.OpenAiErrorBody
 import org.gsio.kkt.OpenAiErrorResponse
 import org.gsio.kkt.runtime.OpenAiCompatService
 
 internal fun Route.installModelRoutes(openAi: OpenAiCompatService) {
     get("/models") {
-        call.respond(openAi.listModels())
+        call.respond(withContext(Dispatchers.IO) { openAi.listModels() })
     }
-    get("/models/{id}") {
+    get("/models/{id...}") {
         val id =
-            call.parameters["id"]
+            call.parameters.getAll("id")?.joinToString("/")
                 ?: return@get call.respond(
                     HttpStatusCode.BadRequest,
                     OpenAiErrorResponse(OpenAiErrorBody("Missing model id")),
                 )
-        val model = openAi.getModel(id)
+        val model = withContext(Dispatchers.IO) { openAi.getModel(id) }
         if (model == null) {
             call.respond(
                 HttpStatusCode.NotFound,

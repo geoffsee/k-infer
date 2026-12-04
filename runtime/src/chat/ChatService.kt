@@ -152,6 +152,11 @@ class ChatService private constructor(
         return local + remote
     }
 
+    suspend fun listStoredModels(): List<StoredModel> =
+        loader.provisioner.store
+            ?.let { S3ModelArtifactStore(it).use { remote -> remote.listModels() } }
+            .orEmpty()
+
     override fun close() {
         loader.invalidate()
         components.sessions.close()

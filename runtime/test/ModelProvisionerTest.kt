@@ -43,7 +43,7 @@ class ModelProvisionerTest {
     }
 
     @Test
-    fun modelMissingFromIndexIsRejectedActionably() {
+    fun modelMissingFromBucketIsRejectedActionably() {
         val other = ArtifactFixture(Files.createTempDirectory("fixture2"))
         val absent = LocalStore(other, other.manifestBytes())
         val config = ModelStoreConfig("http://store.example:9000", "us-east-1", "models", CredentialMode.Anonymous)
@@ -51,7 +51,7 @@ class ModelProvisionerTest {
             assertFailsWith<IllegalArgumentException> {
                 provisioner(configured = config, open = { absent }).provision(localRepository(), "ghost", null, allowDownload = true)
             }
-        assertTrue("not in the model-store index" in error.message.orEmpty(), error.message)
+        assertTrue("No published artifact" in error.message.orEmpty(), error.message)
     }
 
     @Test
@@ -87,7 +87,7 @@ class ModelProvisionerTest {
     }
 
     @Test
-    fun unversionedUsesRecordedDefaultThenIndexDefault() {
+    fun unversionedUsesTheOnlyPublishedVersionThenReusesCache() {
         val first = provisioner().provision(localRepository(), "tiny", null, allowDownload = true)!!
         assertEquals("1.0.0", first.version)
         // Offline unversioned load now resolves through the recorded default without the store.
@@ -95,6 +95,16 @@ class ModelProvisionerTest {
             provisioner(configured = null, open = { error("store must not be opened") })
                 .provision(localRepository(), "tiny", null, allowDownload = false)!!
         assertEquals(first.manifestHash, offline.manifestHash)
+    }
+
+    @Test
+    fun ambiguousVersionsRequireExplicitSelection() {
+        store.models = listOf(StoredModel("tiny", "1"), StoredModel("tiny", "2"))
+        val error =
+            assertFailsWith<IllegalArgumentException> {
+                provisioner().provision(localRepository(), "tiny", null, allowDownload = true)
+            }
+        assertTrue("select a version" in error.message.orEmpty())
     }
 
     @Test

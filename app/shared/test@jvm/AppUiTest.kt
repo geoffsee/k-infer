@@ -46,7 +46,9 @@ class AppUiTest {
                 waitUntil { mock.requests.any { it.url.encodedPath.startsWith("/sessions/") } }
                 waitForIdle()
                 onNodeWithText("Model: tiny").performClick()
-                onNodeWithText("other").performClick()
+                waitUntil { onAllNodesWithText("published@v1").fetchSemanticsNodes().isNotEmpty() }
+                onNodeWithText("raw (snapshot only)").assertIsNotEnabled()
+                onNodeWithText("published@v1").performClick()
                 waitUntil { mock.requests.any { it.url.encodedPath == "/settings" } }
                 waitForIdle()
                 onNodeWithText("Settings").performClick()
