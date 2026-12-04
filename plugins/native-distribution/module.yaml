@@ -8,3 +8,6 @@ settings:
   jvm:
     jdk:
       version: 21
+
+plugins:
+  code-quality: enabled

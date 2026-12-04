@@ -30,7 +30,8 @@ object ConnectionHints {
 
             "metal" in lowered || "triton" in lowered -> {
                 "Local Metal / Triton backend failed" to
-                    "Check model-load progress and /health for the native bundle failure. Use a compatible distribution or explicit TRITON_RUNTIME_DIR."
+                    "Check model-load progress and /health for the native bundle failure. " +
+                    "Use a compatible distribution or explicit TRITON_RUNTIME_DIR."
             }
 
             else -> {
@@ -65,7 +66,8 @@ object ConnectionHints {
                     add("No local Triton models configured. Set TRITON_MODEL_REPOSITORY / model name in Settings.")
                 }
             }
-            if (!hasOpenAi && !hasGroq && !(hasMetalBackend && hasModelWeights)) {
+            val hasLocalInference = hasMetalBackend && hasModelWeights
+            if (!hasOpenAi && !hasGroq && !hasLocalInference) {
                 add("No OPENAI_API_KEY / GROQ_API_KEY set — server will echo until you add one in Settings or .env.secrets.")
             }
         }

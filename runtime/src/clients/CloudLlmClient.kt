@@ -27,6 +27,8 @@ class CloudLlmClient(
             }
         },
 ) : AutoCloseable {
+    // Keep the public call shape used by existing runtime and external clients.
+    @Suppress("LongParameterList")
     suspend fun complete(
         baseUrl: String,
         apiKey: String,

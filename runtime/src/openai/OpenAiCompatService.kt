@@ -37,12 +37,13 @@ import java.util.concurrent.ConcurrentHashMap
 class OpenAiCompatService(
     private val chat: ChatService,
     private val client: OpenAiClient = HybridOpenAiClient(chat),
+    private val mediaBackend: (() -> OpenAiMediaBackend?) = { chat.metalOrNull()?.let(::MetalMediaBackend) },
 ) {
     private val responses = ConcurrentHashMap<String, OpenAiResponseObject>()
     private val json = Json { ignoreUnknownKeys = true }
 
     fun listModels(): OpenAiModelList {
-        val now = System.currentTimeMillis() / 1000
+        val now = System.currentTimeMillis() / MILLIS_PER_SECOND
         val discovered =
             chat.listModelCapabilities().map { (id, capability) ->
                 OpenAiModel(id = id, created = now, capability = capability)
@@ -72,10 +73,10 @@ class OpenAiCompatService(
                     msg.role to content
                 }
             require(messages.any { it.first == "user" }) { "messages must include a user turn" }
-            val maxTokens = request.maxTokens ?: request.maxCompletionTokens ?: 96
-            val temperature = (request.temperature ?: 0.2).toFloat()
-            val id = "chatcmpl-${UUID.randomUUID().toString().take(12)}"
-            val created = System.currentTimeMillis() / 1000
+            val maxTokens = request.maxTokens ?: request.maxCompletionTokens ?: DEFAULT_MAX_TOKENS
+            val temperature = (request.temperature ?: DEFAULT_TEMPERATURE).toFloat()
+            val id = "chatcmpl-${UUID.randomUUID().toString().take(COMPLETION_ID_LENGTH)}"
+            val created = System.currentTimeMillis() / MILLIS_PER_SECOND
 
             emit(
                 encodeChunk(
@@ -139,23 +140,23 @@ class OpenAiCompatService(
         messages += parseResponsesInput(request.input)
         require(messages.any { it.first == "user" }) { "input must include user text" }
 
-        val maxTokens = request.maxOutputTokens ?: 96
-        val temperature = (request.temperature ?: 0.2).toFloat()
+        val maxTokens = request.maxOutputTokens ?: DEFAULT_MAX_TOKENS
+        val temperature = (request.temperature ?: DEFAULT_TEMPERATURE).toFloat()
         val result = chat.generateFromMessages(messages, maxTokens, temperature)
-        val id = "resp_${UUID.randomUUID().toString().replace("-", "").take(24)}"
-        val created = System.currentTimeMillis() / 1000
-        val promptTokens = result.metrics?.promptTokens ?: estimateTokens(messages.joinToString(" ") { it.second })
-        val completionTokens = result.metrics?.generatedTokens ?: estimateTokens(result.reply)
+        val id = "resp_${UUID.randomUUID().toString().replace("-", "").take(RESPONSE_ID_LENGTH)}"
+        val created = System.currentTimeMillis() / MILLIS_PER_SECOND
+        val promptTokens = result.metrics?.promptTokens ?: estimateResponseTokens(messages.joinToString(" ") { it.second })
+        val completionTokens = result.metrics?.generatedTokens ?: estimateResponseTokens(result.reply)
         val obj =
             OpenAiResponseObject(
                 id = id,
-                created_at = created,
+                createdAt = created,
                 model = model,
                 status = "completed",
                 output =
                     listOf(
                         OpenAiResponseOutputItem(
-                            id = "msg_${UUID.randomUUID().toString().take(12)}",
+                            id = "msg_${UUID.randomUUID().toString().take(COMPLETION_ID_LENGTH)}",
                             content = listOf(OpenAiResponseContentPart(text = result.reply)),
                         ),
                     ),
@@ -189,19 +190,14 @@ class OpenAiCompatService(
             emit(sse("response.completed", json.encodeToString(OpenAiResponseObject.serializer(), completed)))
         }
 
-    private fun sse(
-        event: String,
-        data: String,
-    ): String = "event: $event\ndata: $data\n\n"
-
     fun getResponse(id: String): OpenAiResponseObject? = responses[id]
 
     suspend fun embeddings(request: OpenAiEmbeddingsRequest): OpenAiEmbeddingsResponse {
-        val model = resolveEmbedModel(request.model)
+        val model = chat.resolveEmbedModel(request.model)
         val texts = parseEmbeddingInput(request.input)
         require(texts.isNotEmpty()) { "input must not be empty" }
         val metal =
-            chat.metalOrNull()
+            mediaBackend()
                 ?: throw OpenAiCompatException(
                     status = 501,
                     body =
@@ -213,6 +209,9 @@ class OpenAiCompatService(
                             code = "embeddings_unavailable",
                         ),
                 )
+
+        // Native failures, including linkage errors, retain the existing 501 wire response.
+        @Suppress("TooGenericExceptionCaught")
         val vectors =
             try {
                 metal.embed(texts)
@@ -227,9 +226,10 @@ class OpenAiCompatService(
                             type = "not_implemented_error",
                             code = "embeddings_unavailable",
                         ),
+                    cause = t,
                 )
             }
-        val promptTokens = texts.sumOf { estimateTokens(it) }
+        val promptTokens = texts.sumOf { estimateResponseTokens(it) }
         return OpenAiEmbeddingsResponse(
             data =
                 vectors.mapIndexed { index, vec ->
@@ -249,7 +249,7 @@ class OpenAiCompatService(
         val prompt = request.prompt.trim()
         require(prompt.isNotEmpty()) { "prompt must not be blank" }
         val metal =
-            chat.metalOrNull()
+            mediaBackend()
                 ?: throw OpenAiCompatException(
                     status = 501,
                     body =
@@ -266,15 +266,19 @@ class OpenAiCompatService(
                 ?: chat.listModelCapabilities().firstOrNull { it.second == "image" }?.first
                 ?: metal.modelName
         val (width, height) = parseSize(request.size)
+        // Native failures, including linkage errors, retain the existing 501 wire response.
+        @Suppress("TooGenericExceptionCaught")
         val png =
             try {
                 metal.generateImage(
-                    prompt = prompt,
-                    width = width,
-                    height = height,
-                    steps = 4,
-                    seed = prompt.hashCode().toLong(),
-                    inferModelName = imageModel,
+                    OpenAiImageGeneration(
+                        prompt = prompt,
+                        width = width,
+                        height = height,
+                        steps = IMAGE_STEPS,
+                        seed = prompt.hashCode().toLong(),
+                        inferModelName = imageModel,
+                    ),
                 )
             } catch (t: Throwable) {
                 throw OpenAiCompatException(
@@ -287,132 +291,184 @@ class OpenAiCompatService(
                             type = "not_implemented_error",
                             code = "images_unavailable",
                         ),
+                    cause = t,
                 )
             }
         val b64 = Base64.getEncoder().encodeToString(png)
         return OpenAiImagesResponse(
-            created = System.currentTimeMillis() / 1000,
-            data = listOf(OpenAiImageData(b64_json = b64)),
+            created = System.currentTimeMillis() / MILLIS_PER_SECOND,
+            data = listOf(OpenAiImageData(b64Json = b64)),
         )
     }
 
-    private fun resolveChatModel(requested: String?): String {
-        val snap = chat.config.snapshot()
-        val metal = chat.metalOrNull()?.modelName
-        return requested?.takeIf { it.isNotBlank() }
-            ?: snap.modelName.takeIf { it.isNotBlank() }
-            ?: metal
-            ?: "echo"
-    }
-
-    private fun resolveEmbedModel(requested: String?): String {
-        val embedNamed = chat.listModelCapabilities().firstOrNull { it.second == "embed" }?.first
-        return requested?.takeIf { it.isNotBlank() }
-            ?: embedNamed
-            ?: resolveChatModel(null)
-    }
-
-    private fun parseResponsesInput(input: JsonElement?): List<Pair<String, String>> {
-        if (input == null) return emptyList()
-        return when (input) {
-            is JsonPrimitive -> {
-                listOf("user" to (input.contentOrNull ?: input.toString()))
-            }
-
-            is JsonArray -> {
-                input.mapNotNull { el ->
-                    val obj = el.jsonObject
-                    val role = obj["role"]?.jsonPrimitive?.contentOrNull ?: "user"
-                    val contentEl = obj["content"]
-                    val content =
-                        when (contentEl) {
-                            null -> {
-                                return@mapNotNull null
-                            }
-
-                            is JsonPrimitive -> {
-                                contentEl.contentOrNull
-                            }
-
-                            is JsonArray -> {
-                                contentEl
-                                    .mapNotNull { part ->
-                                        part.jsonObject["text"]?.jsonPrimitive?.contentOrNull
-                                            ?: part.jsonPrimitive.contentOrNull
-                                    }.joinToString("")
-                            }
-
-                            else -> {
-                                contentEl.toString()
-                            }
-                        } ?: return@mapNotNull null
-                    role to content
-                }
-            }
-
-            else -> {
-                val text =
-                    input.jsonObject["text"]?.jsonPrimitive?.contentOrNull
-                        ?: input.toString()
-                listOf("user" to text)
-            }
-        }
-    }
-
-    private fun parseEmbeddingInput(input: JsonElement): List<String> =
-        when (input) {
-            is JsonPrimitive -> {
-                listOf(input.contentOrNull ?: input.toString())
-            }
-
-            is JsonArray -> {
-                input.map { el ->
-                    when (el) {
-                        is JsonPrimitive -> el.contentOrNull ?: el.toString()
-                        else -> el.toString()
-                    }
-                }
-            }
-
-            else -> {
-                listOf(input.toString())
-            }
-        }
-
-    private fun parseSize(size: String?): Pair<Int, Int> {
-        val raw = size?.lowercase()?.trim().orEmpty()
-        val match = Regex("""(\d+)\s*[x×]\s*(\d+)""").find(raw)
-        if (match != null) {
-            val w = match.groupValues[1].toInt().coerceIn(64, 1024)
-            val h = match.groupValues[2].toInt().coerceIn(64, 1024)
-            return w to h
-        }
-        return 512 to 512
-    }
-
-    private fun encodeChunk(chunk: OpenAiChatCompletionChunk): String = json.encodeToString(OpenAiChatCompletionChunk.serializer(), chunk)
-
-    private fun chunkText(
-        text: String,
-        size: Int = 16,
-    ): List<String> {
-        if (text.isEmpty()) return listOf("")
-        val out = mutableListOf<String>()
-        var i = 0
-        while (i < text.length) {
-            val end = minOf(i + size, text.length)
-            out += text.substring(i, end)
-            i = end
-        }
-        return out
-    }
-
-    private fun estimateTokens(text: String): Int = maxOf(1, (text.length + 3) / 4)
-
-    private fun OpenAiResponseObject.outputText(): String = output.flatMap { it.content }.joinToString("") { it.text }
+    private fun resolveChatModel(requested: String?): String = chat.resolveChatModel(requested)
 }
+
+private fun ChatService.resolveChatModel(requested: String?): String {
+    val snap = config.snapshot()
+    val metal = metalOrNull()?.modelName
+    return requested?.takeIf { it.isNotBlank() }
+        ?: snap.modelName.takeIf { it.isNotBlank() }
+        ?: metal
+        ?: "echo"
+}
+
+private fun ChatService.resolveEmbedModel(requested: String?): String {
+    val embedNamed = listModelCapabilities().firstOrNull { it.second == "embed" }?.first
+    return requested?.takeIf { it.isNotBlank() }
+        ?: embedNamed
+        ?: resolveChatModel(null)
+}
+
+private fun parseResponsesInput(input: JsonElement?): List<Pair<String, String>> {
+    if (input == null) return emptyList()
+    return when (input) {
+        is JsonPrimitive -> {
+            listOf("user" to (input.contentOrNull ?: input.toString()))
+        }
+
+        is JsonArray -> {
+            input.mapNotNull { el ->
+                val obj = el.jsonObject
+                val role = obj["role"]?.jsonPrimitive?.contentOrNull ?: "user"
+                val contentEl = obj["content"]
+                val content =
+                    when (contentEl) {
+                        null -> {
+                            return@mapNotNull null
+                        }
+
+                        is JsonPrimitive -> {
+                            contentEl.contentOrNull
+                        }
+
+                        is JsonArray -> {
+                            contentEl
+                                .mapNotNull { part ->
+                                    part.jsonObject["text"]?.jsonPrimitive?.contentOrNull
+                                        ?: part.jsonPrimitive.contentOrNull
+                                }.joinToString("")
+                        }
+
+                        else -> {
+                            contentEl.toString()
+                        }
+                    } ?: return@mapNotNull null
+                role to content
+            }
+        }
+
+        else -> {
+            val text =
+                input.jsonObject["text"]?.jsonPrimitive?.contentOrNull
+                    ?: input.toString()
+            listOf("user" to text)
+        }
+    }
+}
+
+private fun parseEmbeddingInput(input: JsonElement): List<String> =
+    when (input) {
+        is JsonPrimitive -> {
+            listOf(input.contentOrNull ?: input.toString())
+        }
+
+        is JsonArray -> {
+            input.map { el ->
+                when (el) {
+                    is JsonPrimitive -> el.contentOrNull ?: el.toString()
+                    else -> el.toString()
+                }
+            }
+        }
+
+        else -> {
+            listOf(input.toString())
+        }
+    }
+
+private fun parseSize(size: String?): Pair<Int, Int> {
+    val raw = size?.lowercase()?.trim().orEmpty()
+    val match = Regex("""(\d+)\s*[x×]\s*(\d+)""").find(raw)
+    if (match != null) {
+        val w = match.groupValues[1].toInt().coerceIn(MIN_IMAGE_SIZE, MAX_IMAGE_SIZE)
+        val h = match.groupValues[2].toInt().coerceIn(MIN_IMAGE_SIZE, MAX_IMAGE_SIZE)
+        return w to h
+    }
+    return DEFAULT_IMAGE_SIZE to DEFAULT_IMAGE_SIZE
+}
+
+private fun encodeChunk(chunk: OpenAiChatCompletionChunk): String = wireJson.encodeToString(OpenAiChatCompletionChunk.serializer(), chunk)
+
+private fun chunkText(
+    text: String,
+    size: Int = 16,
+): List<String> {
+    if (text.isEmpty()) return listOf("")
+    val out = mutableListOf<String>()
+    var i = 0
+    while (i < text.length) {
+        val end = minOf(i + size, text.length)
+        out += text.substring(i, end)
+        i = end
+    }
+    return out
+}
+
+private fun estimateResponseTokens(text: String): Int = maxOf(1, (text.length + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN)
+
+private fun OpenAiResponseObject.outputText(): String = output.flatMap { it.content }.joinToString("") { it.text }
 
 class OpenAiCompatException(
     val status: Int,
     val body: OpenAiErrorBody,
-) : Exception(body.message)
+    cause: Throwable? = null,
+) : Exception(body.message, cause)
+
+private const val RESPONSE_ID_LENGTH = 24
+private const val IMAGE_STEPS = 4
+private const val MIN_IMAGE_SIZE = 64
+private const val MAX_IMAGE_SIZE = 1024
+private const val DEFAULT_IMAGE_SIZE = 512
+private val wireJson = Json { ignoreUnknownKeys = true }
+
+private fun sse(
+    event: String,
+    data: String,
+): String = "event: $event\ndata: $data\n\n"
+
+/** Media inference port; the default adapter keeps inference in-process through Triton. */
+interface OpenAiMediaBackend {
+    val modelName: String
+
+    suspend fun embed(texts: List<String>): List<FloatArray>
+
+    suspend fun generateImage(request: OpenAiImageGeneration): ByteArray
+}
+
+data class OpenAiImageGeneration(
+    val prompt: String,
+    val width: Int,
+    val height: Int,
+    val steps: Int,
+    val seed: Long,
+    val inferModelName: String,
+)
+
+private class MetalMediaBackend(
+    private val metal: TritonMetalService,
+) : OpenAiMediaBackend {
+    override val modelName: String get() = metal.modelName
+
+    override suspend fun embed(texts: List<String>): List<FloatArray> = metal.embed(texts)
+
+    override suspend fun generateImage(request: OpenAiImageGeneration): ByteArray =
+        metal.generateImage(
+            prompt = request.prompt,
+            width = request.width,
+            height = request.height,
+            steps = request.steps,
+            seed = request.seed,
+            inferModelName = request.inferModelName,
+        )
+}

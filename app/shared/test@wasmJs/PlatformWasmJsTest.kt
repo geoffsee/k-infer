@@ -5,7 +5,7 @@ import kotlin.test.assertTrue
 
 class PlatformWasmJsTest {
     @Test
-    fun `platform name is reported`() {
+    fun platformNameIsReported() {
         assertTrue(getPlatform().name.isNotBlank())
     }
 }

@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
 class KInferRuntimeTest {
     @Test
     fun startEchoExposesMeteredClient() =
-        runBlocking {
+        runBlocking<Unit> {
             val recorded = CopyOnWriteArrayList<Usage>()
             val meter = Meter { usage -> recorded.add(usage) }
             val runtime =
@@ -38,6 +38,13 @@ class KInferRuntimeTest {
                 assertEquals("echo", recorded.first().backend)
                 assertEquals("echo", recorded.first().model)
                 assertTrue(recorded.first().totalTokens > 0)
+                assertTrue(
+                    runtime
+                        .openAiCompat()
+                        .listModels()
+                        .data
+                        .any { it.id == "echo" },
+                )
             } finally {
                 runtime.close()
             }
@@ -45,7 +52,7 @@ class KInferRuntimeTest {
 
     @Test
     fun customClientFactoryWorksWithoutRuntime() =
-        runBlocking {
+        runBlocking<Unit> {
             val client = Clients.custom<String, String> { req -> "pong:$req" }
             assertEquals("pong:ping", client.complete("ping"))
         }

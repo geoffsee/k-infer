@@ -21,3 +21,6 @@ settings:
 test-dependencies:
   - $ktor.server.testHost
   - $ktor.client.contentNegotiation
+
+plugins:
+  code-quality: enabled

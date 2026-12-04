@@ -3,9 +3,11 @@ modules:
   - app/shared
   - app/webApp
   - core
+  - plugins/code-quality
   - plugins/native-distribution
   - runtime
   - server
 
 plugins:
   - ./plugins/native-distribution
+  - ./plugins/code-quality

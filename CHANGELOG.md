@@ -6,6 +6,7 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Added
 
+- Local `code-quality` Toolchain plugin: pinned, checksum-verified ktlint and detekt wired into `./kotlin check`, plus `./kotlin do format`. The Python runner handles Kover with a 70% aggregate JVM line-coverage gate. No baseline or CI integration. See [code quality](docs/code-quality.md).
 - Explicit model-store credential modes (`profile-file`, `environment`, `anonymous`) with no implicit `~/.aws`, provider-chain, or IMDS fallback.
 - On-demand model provisioning from S3-compatible stores: explicit index and versioned manifests, streamed hash-verified downloads, atomic concurrency-safe caching, and offline reuse; remote models are served from the materialized local repository without startup downloads.
 - Locked native build, recursive dependency packaging, relocation/signing, license/hash manifests, and Toolchain distribution assembly.
@@ -19,6 +20,14 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 - Apache-2.0 license, contribution guidance, and security policy.
 
 ### Changed
+
+- Refactored the chat runtime, server routes, desktop app, and shared Compose UI into smaller units for the quality checks without changing APIs used by the server. `ModelLoadGateScreen` now takes `GateActions`; the platform classes are `PlatformJvm`/`PlatformWasmJs`. The OpenAI model properties are camelCase, and their JSON field names are unchanged.
+- Desktop registers one server shutdown hook per composition instead of adding one on every recomposition.
+
+### Fixed
+
+- `.env.secrets` values consisting of a single quote character no longer crash the desktop launcher.
+- The native integration check appends the complete backend library path instead of its path components.
 
 - Removed native Maven classifier dependencies and implicit system/preset Triton discovery. `TRITON_RUNTIME_DIR` and explicit manifest-backed home/backend overrides fail closed.
 - Production native bundle gates remain blocked pending immutable inputs, compatible ABI baselines, redistribution review, and clean-host acceptance.

@@ -23,6 +23,11 @@ dependencies@jvm:
 dependencies@wasmJs:
   - $libs.ktor.client.js
 
+test-dependencies@jvm:
+  - $compose.uiTest
+  - $compose.desktop.currentOs
+  - $ktor.client.mock
+
 settings:
   ktor: enabled
   compose:
@@ -31,3 +36,6 @@ settings:
       packageName: org.gsio.kkt.resources
       # Generate public accessors so other modules (and previews) can use Res.*
       exposedAccessors: true
+
+plugins:
+  code-quality: enabled

@@ -1,0 +1,18 @@
+# Builds upon detekt's default rule set (--build-upon-default-config); only deviations are listed.
+
+style:
+  MaxLineLength:
+    # Same limit as the ktlint_official formatter, so both tools agree.
+    maxLineLength: 140
+  MagicNumber:
+    # detekt's default test exclusions, plus Kotlin Toolchain platform test roots such as test@jvm.
+    excludes: ['**/test/**', '**/test@*/**']
+
+naming:
+  InvalidPackageDeclaration:
+    # Kotlin Toolchain source roots group files by domain directory while keeping one package per module
+    # (see CONTRIBUTING.md), so directories intentionally do not mirror package names.
+    active: false
+  FunctionNaming:
+    # Compose UI functions are PascalCase by convention.
+    ignoreAnnotated: ['Composable']

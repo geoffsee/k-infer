@@ -6,3 +6,6 @@ dependencies:
 
 settings:
   compose: enabled
+
+plugins:
+  code-quality: enabled

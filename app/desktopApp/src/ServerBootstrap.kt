@@ -17,7 +17,10 @@ import kotlin.io.path.isRegularFile
  */
 class ServerBootstrap(
     private val baseUrl: String = "http://localhost:8080",
-    private val readyTimeout: Duration = Duration.ofMinutes(3),
+    private val readyTimeout: Duration = Duration.ofMinutes(READY_TIMEOUT_MINUTES),
+    private val rootFinder: () -> Path? = { findProjectRoot() },
+    private val startProcess: (ProcessBuilder) -> Process = { it.start() },
+    private val pause: (Long) -> Unit = { Thread.sleep(it) },
 ) : AutoCloseable {
     private val http =
         HttpClient
@@ -36,7 +39,7 @@ class ServerBootstrap(
         }
 
         val root =
-            findProjectRoot()
+            rootFinder()
                 ?: error(
                     "Couldn't find the project root (project.yaml + kotlin wrapper). " +
                         "Start the server manually with `./kotlin run -m server`.",
@@ -64,7 +67,7 @@ class ServerBootstrap(
 
         loadDotEnv(root.resolve(".env.secrets"), builder.environment())
 
-        val process = builder.start()
+        val process = startProcess(builder)
         child = process
         owned = true
 
@@ -87,7 +90,7 @@ class ServerBootstrap(
                 return
             }
             onStatus("Waiting for server health…")
-            Thread.sleep(400)
+            pause(HEALTH_POLL_MS)
         }
 
         process.destroyForcibly()
@@ -99,7 +102,7 @@ class ServerBootstrap(
         val process = child ?: return
         owned = false
         process.destroy()
-        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+        if (!process.waitFor(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
             process.destroyForcibly()
         }
         child = null
@@ -113,14 +116,17 @@ class ServerBootstrap(
                     .timeout(Duration.ofSeconds(2))
                     .GET()
                     .build()
-            http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() in 200..299
+            http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX
         } catch (_: Exception) {
             false
         }
 
     companion object {
-        internal fun findProjectRoot(start: Path = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()): Path? {
-            val envHome = System.getenv("K_INFER_HOME")?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+        internal fun findProjectRoot(
+            start: Path = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize(),
+            home: String? = System.getenv("K_INFER_HOME"),
+        ): Path? {
+            val envHome = home?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
             val seeds = listOfNotNull(envHome, start)
             for (seed in seeds) {
                 var current: Path? = seed.toAbsolutePath().normalize()
@@ -146,16 +152,26 @@ class ServerBootstrap(
                 if (idx <= 0) return@forEach
                 val key = line.substring(0, idx).trim()
                 var value = line.substring(idx + 1).trim()
-                if (
-                    (value.startsWith('"') && value.endsWith('"')) ||
-                    (value.startsWith('\'') && value.endsWith('\''))
-                ) {
+                if (isQuoted(value)) {
                     value = value.substring(1, value.length - 1)
                 }
                 env.putIfAbsent(key, value)
             }
         }
 
+        private fun isQuoted(value: String): Boolean {
+            val doubleQuoted = value.startsWith('"') && value.endsWith('"')
+            val singleQuoted = value.startsWith('\'') && value.endsWith('\'')
+            // A lone quote character is not a quoted value; stripping it would throw.
+            return value.length > 1 && (doubleQuoted || singleQuoted)
+        }
+
         private fun isWindows(): Boolean = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
     }
 }
+
+private const val READY_TIMEOUT_MINUTES = 3L
+private const val HEALTH_POLL_MS = 400L
+private const val STOP_TIMEOUT_SECONDS = 5L
+private const val HTTP_SUCCESS_MIN = 200
+private const val HTTP_SUCCESS_MAX = 299

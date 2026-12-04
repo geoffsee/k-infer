@@ -36,10 +36,10 @@ class ModelCache(
         private val locks = ConcurrentHashMap<Path, Any>()
 
         fun defaultRoot(env: Map<String, String> = System.getenv()): Path {
-            env[ROOT_ENV]?.takeIf { Path.of(it).isAbsolute }?.let { return Path.of(it) }
-            env["XDG_CACHE_HOME"]?.takeIf { Path.of(it).isAbsolute }?.let { return Path.of(it, "k-infer", "models") }
+            val explicit = env[ROOT_ENV]?.takeIf { Path.of(it).isAbsolute }?.let { Path.of(it) }
+            val xdg = env["XDG_CACHE_HOME"]?.takeIf { Path.of(it).isAbsolute }?.let { Path.of(it, "k-infer", "models") }
             val home = env["HOME"]?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")
-            return Path.of(home, ".cache", "k-infer", "models")
+            return explicit ?: xdg ?: Path.of(home, ".cache", "k-infer", "models")
         }
 
         private fun entryName(
@@ -58,14 +58,16 @@ class ModelCache(
         val modelDir = root.resolve(modelId)
         if (!Files.isDirectory(modelDir, NOFOLLOW_LINKS)) return null
         val candidates = Files.list(modelDir).use { s -> s.filter { it.fileName.toString().startsWith("$version-") }.toList() }
-        for (dir in candidates) {
-            val bytes = readManifest(dir) ?: continue
-            val manifest = runCatching { ModelArtifacts.parseManifest(bytes) }.getOrNull() ?: continue
-            if (manifest.modelId != modelId || manifest.version != version) continue
-            verify(dir, bytes, manifest)
-            return Entry(dir, manifest, sha256(bytes))
+        return candidates.firstNotNullOfOrNull { dir ->
+            val bytes = readManifest(dir)
+            val manifest = bytes?.let { runCatching { ModelArtifacts.parseManifest(it) }.getOrNull() }
+            if (bytes != null && manifest?.modelId == modelId && manifest.version == version) {
+                verify(dir, bytes, manifest)
+                Entry(dir, manifest, sha256(bytes))
+            } else {
+                null
+            }
         }
-        return null
     }
 
     /** Cheap listing for health/model endpoints. Load always re-verifies through [find]. */

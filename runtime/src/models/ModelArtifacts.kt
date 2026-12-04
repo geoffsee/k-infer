@@ -15,13 +15,17 @@ internal const val MAX_MODEL_FILE_BYTES = 128L * 1024 * 1024 * 1024
 internal const val MODEL_INDEX_KEY = "model-store.json"
 internal const val MODEL_MANIFEST_NAME = "artifact.json"
 
+private const val MAX_SEGMENT_LENGTH = 128
+private const val ASCII_LIMIT = 128
+private const val MAX_ARTIFACT_PATH_LENGTH = 512
+
 private val sha256Pattern = Regex("[0-9a-f]{64}")
 internal val modelJson = Json { ignoreUnknownKeys = false }
 
 /** A single path segment usable as a model ID, version, or prefix part. */
 internal fun isSafeModelSegment(value: String): Boolean =
-    value.isNotEmpty() && value.length <= 128 && value != "." && value != ".." &&
-        value.all { it.isLetterOrDigit() && it.code < 128 || it in "._-" } && !value.startsWith(".")
+    value.isNotEmpty() && value.length <= MAX_SEGMENT_LENGTH && value != "." && value != ".." &&
+        value.all { (it.isLetterOrDigit() && it.code < ASCII_LIMIT) || it in "._-" } && !value.startsWith(".")
 
 internal fun requireSafeModelSegment(
     kind: String,
@@ -118,7 +122,7 @@ data class ModelArtifactFile(
 )
 
 internal fun safeModelPath(value: String): Path {
-    require(value.length <= 512 && !value.startsWith('/') && value.split('/').all(::isSafeModelSegment)) {
+    require(value.length <= MAX_ARTIFACT_PATH_LENGTH && !value.startsWith('/') && value.split('/').all(::isSafeModelSegment)) {
         "Unsafe model artifact path: $value"
     }
     return Path.of(value)

@@ -8,3 +8,6 @@ dependencies:
 settings:
   kotlin:
     serialization: enabled
+
+plugins:
+  code-quality: enabled

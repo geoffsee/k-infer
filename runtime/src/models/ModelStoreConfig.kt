@@ -119,8 +119,7 @@ data class ModelStoreConfig(
 
     /** Guards anonymous mode against any signing path that would otherwise try a default chain. */
     private object NoCredentialsProvider : CredentialsProvider {
-        override suspend fun resolve(attributes: Attributes): Credentials =
-            throw IllegalStateException("credential-mode=anonymous never resolves credentials")
+        override suspend fun resolve(attributes: Attributes): Credentials = error("credential-mode=anonymous never resolves credentials")
     }
 
     companion object {
@@ -203,7 +202,7 @@ data class ModelStoreConfig(
                 when {
                     raw == "~" || raw == "\$HOME" -> home(environment)
                     raw.startsWith("~/") -> home(environment) + raw.substring(1)
-                    raw.startsWith("\$HOME/") -> home(environment) + raw.substring(5)
+                    raw.startsWith("\$HOME/") -> home(environment) + raw.substring("\$HOME".length)
                     else -> raw
                 }
             val path = Path.of(expanded)

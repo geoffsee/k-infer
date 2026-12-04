@@ -1,6 +1,7 @@
 product: jvm/lib
 
 plugins:
+  code-quality: enabled
   native-distribution:
     enabled: true
     mode: none
@@ -25,3 +26,6 @@ settings:
   ktor: enabled
   kotlin:
     serialization: enabled
+
+test-dependencies:
+  - $ktor.client.mock

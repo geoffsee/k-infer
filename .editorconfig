@@ -1,0 +1,16 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+
+[*.{kt,kts}]
+ktlint_code_style = ktlint_official
+indent_size = 4
+# Compose UI functions are PascalCase by convention.
+ktlint_function_naming_ignore_when_annotated_with = Composable
+
+# Kotlin Toolchain entry-point files; the desktop main class name `MainKt` depends on this file name.
+[**/main.kt]
+ktlint_standard_filename = disabled

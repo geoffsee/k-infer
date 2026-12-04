@@ -1,0 +1,12 @@
+product: jvm/amper-plugin
+
+pluginInfo:
+  id: code-quality
+
+settings:
+  jvm:
+    jdk:
+      version: 21
+
+plugins:
+  code-quality: enabled

@@ -55,6 +55,7 @@ The server binds to all interfaces on port 8080 and has no built-in authenticati
 | [Models](docs/models.md) | Checkpoint compatibility and Triton repository layout |
 | [Model store](docs/model-store.md) | S3-compatible and AIStor access |
 | [Benchmarks](docs/benchmarks.md) | Measurement tools and methodology |
+| [Code quality](docs/code-quality.md) | Toolchain ktlint/detekt plugin and Kover coverage checks |
 | [Troubleshooting](docs/troubleshooting.md) | Startup, model loading, and inference diagnostics |
 | [Metal backend](docs/backends/metal.md) | Apple Silicon build and installation |
 | [CUDA backend](docs/backends/cuda.md) | Linux Arm64 build and installation |

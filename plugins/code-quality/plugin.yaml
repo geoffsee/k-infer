@@ -1,0 +1,34 @@
+tasks:
+  ktlintTool:
+    action: !org.gsio.kinfer.quality.ktlintTool
+      outputDir: ${taskOutputDir}
+  detektTool:
+    action: !org.gsio.kinfer.quality.detektTool
+      outputDir: ${taskOutputDir}
+  lint:
+    action: !org.gsio.kinfer.quality.lint
+      moduleRoot: ${module.rootDir}
+      projectRoot: ${project.rootDir}
+      editorConfig: ${project.rootDir}/.editorconfig
+      jar: ${tasks.ktlintTool.action.outputDir}/tool.jar
+  format:
+    action: !org.gsio.kinfer.quality.lint
+      moduleRoot: ${module.rootDir}
+      projectRoot: ${project.rootDir}
+      editorConfig: ${project.rootDir}/.editorconfig
+      jar: ${tasks.ktlintTool.action.outputDir}/tool.jar
+      format: true
+  detekt:
+    action: !org.gsio.kinfer.quality.detekt
+      moduleRoot: ${module.rootDir}
+      projectRoot: ${project.rootDir}
+      config: ${project.rootDir}/config/detekt/detekt.yml
+      jar: ${tasks.detektTool.action.outputDir}/tool.jar
+      outputDir: ${taskOutputDir}
+
+checks:
+  - lint
+  - detekt
+
+commands:
+  - format

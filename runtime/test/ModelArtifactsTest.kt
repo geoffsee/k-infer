@@ -8,18 +8,14 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-private fun fileSha(path: Path): String {
-    val bytes = Files.readAllBytes(path)
-    return java.security.MessageDigest
-        .getInstance("SHA-256")
-        .digest(bytes)
-        .joinToString("") { "%02x".format(it) }
-}
-
 /** Builds a valid artifact tree and its manifest bytes. */
 internal class ArtifactFixture(
-    private val root: Path,
+    root: Path,
 ) {
+    init {
+        require(Files.isDirectory(root)) { "Fixture root must be a directory" }
+    }
+
     val config =
         """
         name: "tiny"

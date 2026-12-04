@@ -55,8 +55,8 @@ internal class RemoteOpenAiClient(
             ),
         )
         return OpenAiChatCompletionResponse(
-            id = "chatcmpl-${UUID.randomUUID().toString().take(12)}",
-            created = System.currentTimeMillis() / 1000,
+            id = "chatcmpl-${UUID.randomUUID().toString().take(COMPLETION_ID_LENGTH)}",
+            created = System.currentTimeMillis() / MILLIS_PER_SECOND,
             model = model,
             choices =
                 listOf(
@@ -79,4 +79,10 @@ internal class RemoteOpenAiClient(
     }
 }
 
-internal fun estimateTokens(text: String): Int = (text.length / 4).coerceAtLeast(1)
+internal const val DEFAULT_MAX_TOKENS = 96
+internal const val DEFAULT_TEMPERATURE = 0.2
+internal const val COMPLETION_ID_LENGTH = 12
+internal const val MILLIS_PER_SECOND = 1000
+internal const val CHARS_PER_TOKEN = 4
+
+internal fun estimateTokens(text: String): Int = (text.length / CHARS_PER_TOKEN).coerceAtLeast(1)

@@ -6,6 +6,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 
+private const val BYTES_PER_UNIT = 1024
+private const val DECIMAL_PRECISION = 10.0
+private const val COMPLETE_PERCENT = 100
+
 data class TritonLoadUpdate(
     val stage: String,
     val message: String,
@@ -38,12 +42,8 @@ object ModelWeightInventory {
             stream.filter { Files.isRegularFile(it) }.forEach { path ->
                 val name = path.fileName.toString()
                 val lower = name.lowercase()
-                if (
-                    lower.endsWith(".safetensors") ||
-                    lower == "tokenizer.json" ||
-                    lower == "config.json" ||
-                    lower.endsWith(".index.json")
-                ) {
+                val metadata = lower in setOf("tokenizer.json", "config.json")
+                if (metadata || lower.endsWith(".safetensors") || lower.endsWith(".index.json")) {
                     files[name] = Files.size(path)
                 }
             }
@@ -52,15 +52,15 @@ object ModelWeightInventory {
     }
 
     fun formatBytes(bytes: Long): String {
-        if (bytes < 1024) return "$bytes B"
+        if (bytes < BYTES_PER_UNIT) return "$bytes B"
         val units = arrayOf("KB", "MB", "GB", "TB")
         var value = bytes.toDouble()
         var unit = -1
-        while (value >= 1024 && unit < units.lastIndex) {
-            value /= 1024.0
+        while (value >= BYTES_PER_UNIT && unit < units.lastIndex) {
+            value /= BYTES_PER_UNIT.toDouble()
             unit++
         }
-        val rounded = (kotlin.math.round(value * 10.0) / 10.0)
+        val rounded = kotlin.math.round(value * DECIMAL_PRECISION) / DECIMAL_PRECISION
         return "$rounded ${units[unit]}"
     }
 }
@@ -103,7 +103,7 @@ class ModelLoadProgressBuilder(
         activate(update.stage)
         stage = update.stage
         message = update.message
-        percent = update.percent.coerceIn(0, 100)
+        percent = update.percent.coerceIn(0, COMPLETE_PERCENT)
         update.totalBytes?.let { totalBytes = it }
         update.bytesLoaded?.let { bytesLoaded = it }
         etaMs = update.etaMs ?: estimateEta()
@@ -118,7 +118,7 @@ class ModelLoadProgressBuilder(
         if (state == "ready") {
             markDone("done")
             stage = "done"
-            percent = 100
+            percent = COMPLETE_PERCENT
         }
         if (state == "failed" || state == "cancelled") {
             markFailed(stage)
@@ -197,12 +197,11 @@ class ModelLoadProgressBuilder(
     }
 
     private fun estimateEta(): Long? {
-        val total = totalBytes ?: return null
-        val loaded = bytesLoaded ?: return null
+        val total = totalBytes ?: 0L
+        val loaded = bytesLoaded ?: 0L
         if (loaded <= 0L || loaded >= total) return null
         val elapsed = elapsedMs().coerceAtLeast(1L)
         val rate = loaded.toDouble() / elapsed
-        if (rate <= 0.0) return null
-        return ((total - loaded) / rate).toLong().coerceAtLeast(0L)
+        return if (rate > 0.0) ((total - loaded) / rate).toLong().coerceAtLeast(0L) else null
     }
 }

@@ -28,8 +28,8 @@ internal class HybridOpenAiClient(
                 msg.role to content
             }
         require(messages.any { it.first == "user" }) { "messages must include a user turn" }
-        val maxTokens = request.maxTokens ?: request.maxCompletionTokens ?: 96
-        val temperature = (request.temperature ?: 0.2).toFloat()
+        val maxTokens = request.maxTokens ?: request.maxCompletionTokens ?: DEFAULT_MAX_TOKENS
+        val temperature = (request.temperature ?: DEFAULT_TEMPERATURE).toFloat()
         val result = chat.generateFromMessages(messages, maxTokens, temperature)
         val promptTokens =
             result.metrics?.promptTokens
@@ -38,8 +38,8 @@ internal class HybridOpenAiClient(
             result.metrics?.generatedTokens
                 ?: estimateTokens(result.reply)
         return OpenAiChatCompletionResponse(
-            id = "chatcmpl-${UUID.randomUUID().toString().take(12)}",
-            created = System.currentTimeMillis() / 1000,
+            id = "chatcmpl-${UUID.randomUUID().toString().take(COMPLETION_ID_LENGTH)}",
+            created = System.currentTimeMillis() / MILLIS_PER_SECOND,
             model = model,
             choices =
                 listOf(

@@ -62,6 +62,8 @@ class ChatClient(
 
     suspend fun cancelModelLoad(): CancelLoadResponse = http.post("$baseUrl/model/load/cancel").body()
 
+    // Stream errors include network and JSON decoding failures; expose both as UI events.
+    @Suppress("TooGenericExceptionCaught")
     fun modelLoadStream(): Flow<ModelLoadProgress> =
         flow {
             try {
@@ -69,8 +71,7 @@ class ChatClient(
                     val channel = response.bodyAsChannel()
                     while (!channel.isClosedForRead) {
                         val line = channel.readLine() ?: break
-                        if (line.isBlank()) continue
-                        emit(json.decodeFromString(ModelLoadProgress.serializer(), line))
+                        if (line.isNotBlank()) emit(json.decodeFromString(ModelLoadProgress.serializer(), line))
                     }
                 }
             } catch (error: Exception) {
@@ -97,6 +98,8 @@ class ChatClient(
         return response.body()
     }
 
+    // Keep the stream error contract for transport and deserialization failures.
+    @Suppress("TooGenericExceptionCaught")
     fun stream(
         sessionId: String,
         message: String,
@@ -111,8 +114,7 @@ class ChatClient(
                         val channel = response.bodyAsChannel()
                         while (!channel.isClosedForRead) {
                             val line = channel.readLine() ?: break
-                            if (line.isBlank()) continue
-                            emit(json.decodeFromString(StreamEvent.serializer(), line))
+                            if (line.isNotBlank()) emit(json.decodeFromString(StreamEvent.serializer(), line))
                         }
                     }
             } catch (error: Exception) {

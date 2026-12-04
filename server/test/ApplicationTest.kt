@@ -419,11 +419,11 @@ class ApplicationTest {
             }
             assertEquals(HttpStatusCode.OK, response.status)
             val body = response.body<org.gsio.kkt.OpenAiImagesResponse>()
-            assertNotNull(body.data.first().b64_json)
+            assertNotNull(body.data.first().b64Json)
             assertTrue(
                 body.data
                     .first()
-                    .b64_json!!
+                    .b64Json!!
                     .isNotEmpty(),
             )
         }

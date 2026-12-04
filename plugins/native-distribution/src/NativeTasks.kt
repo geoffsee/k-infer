@@ -1,25 +1,18 @@
 package org.gsio.kinfer.nativebuild
 
-import org.jetbrains.amper.plugins.Configurable
 import org.jetbrains.amper.plugins.ExecutionAvoidance
 import org.jetbrains.amper.plugins.Input
 import org.jetbrains.amper.plugins.Output
 import org.jetbrains.amper.plugins.TaskAction
+import java.nio.file.Files
 import java.nio.file.Path
-
-@Configurable
-interface Settings {
-    val mode: String get() = "none"
-    val bundles: String get() = "../native/bundles"
-    val target: String get() = "macos-arm64-metal"
-}
 
 private fun execute(
     moduleRoot: Path,
     pipeline: Path,
     lock: Path,
     command: String,
-    vararg args: String,
+    args: List<String>,
 ) {
     val process =
         ProcessBuilder(
@@ -37,10 +30,13 @@ private fun execute(
 }
 
 // Environment-supplied input paths and tool versions are verified by the lock on every invocation.
+// The parameter list and names are the task's contract with plugin.yaml, which wires each @Input.
+@Suppress("LongParameterList")
 @TaskAction(executionAvoidance = ExecutionAvoidance.Disabled)
 fun nativeBuild(
     @Input moduleRoot: Path,
-    @Input sources: Path,
+    // Declared so the kernel sources stay a tracked task input; the pipeline locates them itself.
+    @Input @Suppress("UnusedParameter") sources: Path,
     @Input lock: Path,
     @Input pipeline: Path,
     @Output outputDir: Path,
@@ -52,15 +48,19 @@ fun nativeBuild(
         pipeline,
         lock,
         "build",
-        "--inputs",
-        Path.of(inputs).toAbsolutePath().toString(),
-        "--target",
-        System.getenv("K_INFER_NATIVE_TARGET") ?: settings.target,
-        "--output",
-        outputDir.toString(),
+        listOf(
+            "--inputs",
+            Path.of(inputs).toAbsolutePath().toString(),
+            "--target",
+            System.getenv("K_INFER_NATIVE_TARGET") ?: settings.target,
+            "--output",
+            outputDir.toString(),
+        ),
     )
 }
 
+// These task parameters are wired individually by plugin.yaml and cannot be grouped without changing it.
+@Suppress("LongParameterList")
 @TaskAction(executionAvoidance = ExecutionAvoidance.Disabled)
 fun dependencyPackage(
     @Input moduleRoot: Path,
@@ -76,14 +76,16 @@ fun dependencyPackage(
         pipeline,
         lock,
         "package",
-        "--inputs",
-        Path.of(inputs).toAbsolutePath().toString(),
-        "--target",
-        System.getenv("K_INFER_NATIVE_TARGET") ?: settings.target,
-        "--build-output",
-        buildOutput.toString(),
-        "--output",
-        outputDir.toString(),
+        listOf(
+            "--inputs",
+            Path.of(inputs).toAbsolutePath().toString(),
+            "--target",
+            System.getenv("K_INFER_NATIVE_TARGET") ?: settings.target,
+            "--build-output",
+            buildOutput.toString(),
+            "--output",
+            outputDir.toString(),
+        ),
     )
 }
 
@@ -100,9 +102,7 @@ fun distributionAssembly(
     val native = outputDir.resolve("native")
     if (mode == "none") {
         // Echo/cloud-only builds embed nothing and need no native tooling.
-        if (java.nio.file.Files
-                .exists(native)
-        ) {
+        if (Files.exists(native)) {
             native.toFile().deleteRecursively()
         }
         return
@@ -112,18 +112,19 @@ fun distributionAssembly(
             if (it.isAbsolute) it else moduleRoot.resolve(it).normalize()
         }
     // Unapproved (audited development) bundles are embedded only on explicit request.
-    val development = if (System.getenv("K_INFER_NATIVE_DEVELOPMENT") == "true") arrayOf("--development") else emptyArray()
+    val development = if (System.getenv("K_INFER_NATIVE_DEVELOPMENT") == "true") listOf("--development") else emptyList()
     execute(
         moduleRoot,
         pipeline,
         lock,
         "assemble",
-        "--bundles",
-        bundles.toString(),
-        "--mode",
-        mode,
-        "--output",
-        outputDir.toString(),
-        *development,
+        listOf(
+            "--bundles",
+            bundles.toString(),
+            "--mode",
+            mode,
+            "--output",
+            outputDir.toString(),
+        ) + development,
     )
 }

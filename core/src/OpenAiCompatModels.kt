@@ -17,7 +17,7 @@ data class OpenAiModel(
     val id: String,
     val `object`: String = "model",
     val created: Long = 0L,
-    val owned_by: String = "k-infer",
+    @SerialName("owned_by") val ownedBy: String = "k-infer",
     /** Non-standard hint: chat | embed | image */
     val capability: String = "chat",
 )
@@ -111,7 +111,7 @@ data class OpenAiResponsesRequest(
 data class OpenAiResponseObject(
     val id: String,
     val `object`: String = "response",
-    val created_at: Long,
+    @SerialName("created_at") val createdAt: Long,
     val model: String,
     val status: String = "completed",
     val output: List<OpenAiResponseOutputItem> = emptyList(),
@@ -191,9 +191,9 @@ data class OpenAiImagesResponse(
 
 @Serializable
 data class OpenAiImageData(
-    val b64_json: String? = null,
+    @SerialName("b64_json") val b64Json: String? = null,
     val url: String? = null,
-    val revised_prompt: String? = null,
+    @SerialName("revised_prompt") val revisedPrompt: String? = null,
 )
 
 // --- Errors ---

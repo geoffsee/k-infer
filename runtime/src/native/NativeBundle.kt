@@ -3,6 +3,7 @@ package org.gsio.kkt.runtime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -17,6 +18,32 @@ import java.util.concurrent.TimeUnit
 
 internal const val NATIVE_TRITON_VERSION = "2.71.0-1.5.15-LOCAL"
 internal const val NATIVE_JAVACPP_VERSION = "1.5.15-SNAPSHOT"
+
+private const val NATIVE_MANIFEST_SCHEMA = 1
+
+private const val MAX_MANIFEST_BYTES = 1024 * 1024
+
+private const val MAX_PROBE_BYTES = 64L * 1024 * 1024
+
+private const val COPY_BUFFER_BYTES = 64 * 1024
+
+private const val MAX_BUNDLE_ENTRIES = 4096
+
+private const val MAX_BUNDLE_PATH_LENGTH = 240
+
+private const val MAX_BUNDLE_VERSION_LENGTH = 100
+
+private const val SHA256_HEX_LENGTH = 64
+
+private const val PROBE_TIMEOUT_SECONDS = 15L
+
+private const val MAX_PROBE_OUTPUT_BYTES = 4096
+
+private const val CUDA_PROBE_FIELD_COUNT = 3
+
+private const val OWNER_ONLY_EXEC_MODE = "rwx------"
+
+private const val OWNER_ONLY_FILE_MODE = "rw-------"
 
 internal enum class NativePlatform(
     val id: String,
@@ -74,23 +101,41 @@ internal data class NativeManifest(
     val releaseApproved: Boolean = false,
 ) {
     fun validate(target: NativePlatform) {
-        require(schema == 1 && platform == target.id) { "Incompatible native bundle schema/platform" }
-        require(version.matches(Regex("[A-Za-z0-9._-]{1,100}"))) { "Invalid bundle version" }
+        validateIdentity(target)
+        validateEntries()
+        validateLoadOrder(target)
+        validateComponents()
+    }
+
+    private fun validateIdentity(target: NativePlatform) {
+        require(schema == NATIVE_MANIFEST_SCHEMA && platform == target.id) { "Incompatible native bundle schema/platform" }
+        require(version.matches(Regex("[A-Za-z0-9._-]{1,$MAX_BUNDLE_VERSION_LENGTH}"))) { "Invalid bundle version" }
         require(tritonVersion == NATIVE_TRITON_VERSION && javacppVersion == NATIVE_JAVACPP_VERSION) {
             "Bundle JVM/JNI versions mismatch: expected $NATIVE_TRITON_VERSION / $NATIVE_JAVACPP_VERSION"
         }
         require(minimumOs.matches(Regex("[0-9]+(\\.[0-9]+){1,2}"))) { "Missing OS/ABI baseline" }
         require(gpu == if (target == NativePlatform.Metal) "metal" else "sm_121") { "Unsupported bundle GPU variant" }
-        require(files.isNotEmpty() && files.size <= 4096 && files.map { it.path }.distinct().size == files.size) {
+    }
+
+    private fun validateEntries() {
+        require(
+            files.isNotEmpty() && files.size <= MAX_BUNDLE_ENTRIES &&
+                files.map { it.path }.distinct().size == files.size,
+        ) {
             "Invalid or duplicate bundle entries"
         }
         var total = 0L
         files.forEach {
             safeNativePath(it.path)
-            require(it.sha256.matches(Regex("[0-9a-f]{64}")) && it.size in 0..MAX_NATIVE_BYTES) { "Invalid file metadata: ${it.path}" }
+            require(it.sha256.matches(Regex("[0-9a-f]{$SHA256_HEX_LENGTH}")) && it.size in 0..MAX_NATIVE_BYTES) {
+                "Invalid file metadata: ${it.path}"
+            }
             total = Math.addExact(total, it.size)
         }
         require(total <= MAX_NATIVE_BYTES) { "Native bundle exceeds extraction limit" }
+    }
+
+    private fun validateLoadOrder(target: NativePlatform) {
         val paths = files.map { it.path }.toSet()
         require(probe in paths && files.first { it.path == probe }.executable) { "Missing native GPU probe" }
         require(loadOrder.isNotEmpty() && loadOrder.distinct().size == loadOrder.size && loadOrder.all { it in paths }) {
@@ -103,6 +148,10 @@ internal data class NativeManifest(
             "Incomplete JNI/Triton stack"
         }
         require("backends/${target.backend}/libtriton_${target.backend}.so" in paths) { "Missing ${target.backend} backend" }
+    }
+
+    private fun validateComponents() {
+        val paths = files.map { it.path }.toSet()
         require(
             components.isNotEmpty() &&
                 components.all { c ->
@@ -121,18 +170,18 @@ internal val nativeJson = Json { ignoreUnknownKeys = false }
  * Everything created or verified beneath it must not be a symlink.
  */
 internal fun canonical(path: Path): Path {
-    var existing = path.toAbsolutePath().normalize()
-    val rest = ArrayList<Path>()
-    while (!Files.exists(existing)) {
-        rest.add(0, existing.fileName ?: break)
-        existing = existing.parent ?: break
+    val absolute = path.toAbsolutePath().normalize()
+    var existing = absolute
+    while (!Files.exists(existing) && existing.parent != null) {
+        existing = existing.parent
     }
-    return rest.fold(if (Files.exists(existing)) existing.toRealPath() else existing) { acc, part -> acc.resolve(part) }
+    // resolve() of the empty relative path returns the receiver, so an existing path stays as-is.
+    return if (Files.exists(existing)) existing.toRealPath().resolve(existing.relativize(absolute)) else absolute
 }
 
 internal fun safeNativePath(value: String): Path {
     require(
-        value.isNotBlank() && value.length <= 240 && !value.contains('\\') && !value.contains(':') &&
+        value.isNotBlank() && value.length <= MAX_BUNDLE_PATH_LENGTH && !value.contains('\\') && !value.contains(':') &&
             !value.contains('\u0000') && !value.startsWith('/') &&
             value.split('/').all { it.isNotEmpty() && it != "." && it != ".." },
     ) { "Unsafe native bundle path: $value" }
@@ -144,7 +193,7 @@ internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-2
 internal fun fileSha256(path: Path): String {
     val digest = MessageDigest.getInstance("SHA-256")
     Files.newInputStream(path).use { input ->
-        val buffer = ByteArray(64 * 1024)
+        val buffer = ByteArray(COPY_BUFFER_BYTES)
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
@@ -171,9 +220,7 @@ internal class BundleCache(
         manifestBytes: ByteArray,
         target: NativePlatform,
     ): Pair<Path, NativeManifest> {
-        require(manifestBytes.size <= 1024 * 1024) { "Native manifest exceeds size limit" }
-        val manifest = nativeJson.decodeFromString<NativeManifest>(manifestBytes.decodeToString())
-        manifest.validate(target)
+        val manifest = decodeManifest(manifestBytes, target)
         val key = "${manifest.version}-${sha256(manifestBytes)}"
         val platformRoot = canonical(root).resolve(target.id)
         synchronized(locks.computeIfAbsent(platformRoot) { Any() }) {
@@ -184,62 +231,106 @@ internal class BundleCache(
                 channel.lock().use {
                     val destination = platformRoot.resolve(key)
                     if (Files.exists(destination, NOFOLLOW_LINKS)) {
-                        require(
-                            Files.isRegularFile(destination.resolve("manifest.json"), NOFOLLOW_LINKS) &&
-                                fileSha256(destination.resolve("manifest.json")) == sha256(manifestBytes),
-                        ) { "Corrupt cached manifest; active versions are not overwritten" }
-                        verify(destination, manifest)
-                        return destination to manifest
-                    }
-                    val staging =
-                        Files.createTempDirectory(
-                            platformRoot,
-                            ".$key-staging-",
-                            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
-                        )
-                    try {
-                        manifest.files.forEach { entry ->
-                            val path = staging.resolve(safeNativePath(entry.path))
-                            Files.createDirectories(path.parent)
-                            val input =
-                                resources.open("native/${target.id}/${entry.path}")
-                                    ?: error(
-                                        "Bundled dependency missing: ${entry.path}. Rebuild the selected distribution; no system fallback.",
-                                    )
-                            input.use { source ->
-                                Files.newOutputStream(path, CREATE_NEW, WRITE).use { output ->
-                                    val buffer = ByteArray(64 * 1024)
-                                    var written = 0L
-                                    while (true) {
-                                        val count = source.read(buffer)
-                                        if (count < 0) break
-                                        written += count
-                                        require(written <= entry.size) { "Oversized native entry: ${entry.path}" }
-                                        output.write(buffer, 0, count)
-                                    }
-                                    require(written == entry.size) { "Truncated native entry: ${entry.path}" }
-                                }
-                            }
-                            Files.setPosixFilePermissions(
-                                path,
-                                PosixFilePermissions.fromString(if (entry.executable) "rwx------" else "rw-------"),
-                            )
-                        }
-                        Files.write(staging.resolve("manifest.json"), manifestBytes, CREATE_NEW, WRITE)
-                        verify(staging, manifest)
-                        Files.move(staging, destination, ATOMIC_MOVE)
-                    } finally {
-                        // Only delete this invocation's staging tree, never a promoted/active cache.
-                        if (Files.exists(staging, NOFOLLOW_LINKS)) {
-                            Files.walk(staging).use { stream ->
-                                stream.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
-                            }
-                        }
+                        reuseCached(destination, manifest, manifestBytes)
+                    } else {
+                        promote(destination, manifest, manifestBytes, target)
                     }
                     return destination to manifest
                 }
             }
         }
+    }
+
+    private fun decodeManifest(
+        manifestBytes: ByteArray,
+        target: NativePlatform,
+    ): NativeManifest {
+        require(manifestBytes.size <= MAX_MANIFEST_BYTES) { "Native manifest exceeds size limit" }
+        val manifest = nativeJson.decodeFromString<NativeManifest>(manifestBytes.decodeToString())
+        manifest.validate(target)
+        return manifest
+    }
+
+    private fun reuseCached(
+        destination: Path,
+        manifest: NativeManifest,
+        manifestBytes: ByteArray,
+    ) {
+        require(
+            Files.isRegularFile(destination.resolve("manifest.json"), NOFOLLOW_LINKS) &&
+                fileSha256(destination.resolve("manifest.json")) == sha256(manifestBytes),
+        ) { "Corrupt cached manifest; active versions are not overwritten" }
+        verify(destination, manifest)
+    }
+
+    /** Extracts into a private staging tree and promotes it with a single atomic move. */
+    private fun promote(
+        destination: Path,
+        manifest: NativeManifest,
+        manifestBytes: ByteArray,
+        target: NativePlatform,
+    ) {
+        val staging =
+            Files.createTempDirectory(
+                destination.parent,
+                ".${destination.fileName}-staging-",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(OWNER_ONLY_EXEC_MODE)),
+            )
+        try {
+            manifest.files.forEach { entry -> extract(staging, entry, target) }
+            Files.write(staging.resolve("manifest.json"), manifestBytes, CREATE_NEW, WRITE)
+            verify(staging, manifest)
+            Files.move(staging, destination, ATOMIC_MOVE)
+        } finally {
+            // Only delete this invocation's staging tree, never a promoted/active cache.
+            deleteTree(staging)
+        }
+    }
+
+    private fun deleteTree(staging: Path) {
+        if (!Files.exists(staging, NOFOLLOW_LINKS)) return
+        Files.walk(staging).use { stream ->
+            stream.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+        }
+    }
+
+    private fun extract(
+        staging: Path,
+        entry: NativeFile,
+        target: NativePlatform,
+    ) {
+        val path = staging.resolve(safeNativePath(entry.path))
+        Files.createDirectories(path.parent)
+        val input =
+            resources.open("native/${target.id}/${entry.path}")
+                ?: error(
+                    "Bundled dependency missing: ${entry.path}. Rebuild the selected distribution; no system fallback.",
+                )
+        input.use { source ->
+            Files.newOutputStream(path, CREATE_NEW, WRITE).use { output -> copyEntry(source, output, entry) }
+        }
+        Files.setPosixFilePermissions(
+            path,
+            PosixFilePermissions.fromString(if (entry.executable) OWNER_ONLY_EXEC_MODE else OWNER_ONLY_FILE_MODE),
+        )
+    }
+
+    /** Streams one entry, failing before the declared size is exceeded or before it is reached. */
+    private fun copyEntry(
+        source: InputStream,
+        output: OutputStream,
+        entry: NativeFile,
+    ) {
+        val buffer = ByteArray(COPY_BUFFER_BYTES)
+        var written = 0L
+        while (true) {
+            val count = source.read(buffer)
+            if (count < 0) break
+            written += count
+            require(written <= entry.size) { "Oversized native entry: ${entry.path}" }
+            output.write(buffer, 0, count)
+        }
+        require(written == entry.size) { "Truncated native entry: ${entry.path}" }
     }
 
     /** Extracts and verifies only the probe, so incompatible hosts never unpack the full bundle. */
@@ -248,18 +339,16 @@ internal class BundleCache(
         target: NativePlatform,
         block: (Path, NativeManifest) -> T,
     ): T {
-        require(manifestBytes.size <= 1024 * 1024) { "Native manifest exceeds size limit" }
-        val manifest = nativeJson.decodeFromString<NativeManifest>(manifestBytes.decodeToString())
-        manifest.validate(target)
+        val manifest = decodeManifest(manifestBytes, target)
         val platformRoot = canonical(root).resolve(target.id)
         privateDirectories(platformRoot)
         val entry = manifest.files.first { it.path == manifest.probe }
-        require(entry.size <= 64L * 1024 * 1024) { "Native probe exceeds size limit" }
+        require(entry.size <= MAX_PROBE_BYTES) { "Native probe exceeds size limit" }
         val staging =
             Files.createTempDirectory(
                 platformRoot,
                 ".probe-",
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(OWNER_ONLY_EXEC_MODE)),
             )
         try {
             val path = staging.resolve(safeNativePath(entry.path))
@@ -273,10 +362,10 @@ internal class BundleCache(
                 Files.write(path, bytes, CREATE_NEW, WRITE)
             }
             require(fileSha256(path) == entry.sha256) { "Native bundle integrity failure: ${entry.path}" }
-            Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"))
+            Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(OWNER_ONLY_EXEC_MODE))
             return block(staging, manifest)
         } finally {
-            Files.walk(staging).use { stream -> stream.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) } }
+            deleteTree(staging)
         }
     }
 
@@ -288,7 +377,10 @@ internal class BundleCache(
                 require(Files.isDirectory(current, NOFOLLOW_LINKS)) { "Unsafe native cache directory: $current" }
             } else {
                 try {
-                    Files.createDirectory(current, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+                    Files.createDirectory(
+                        current,
+                        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(OWNER_ONLY_EXEC_MODE)),
+                    )
                 } catch (_: java.nio.file.FileAlreadyExistsException) {
                     require(Files.isDirectory(current, NOFOLLOW_LINKS)) { "Unsafe native cache directory: $current" }
                 }
@@ -311,7 +403,8 @@ internal class BundleCache(
                 Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.size(path) == entry.size &&
                     fileSha256(path) == entry.sha256,
             ) {
-                "Native bundle integrity failure: ${entry.path}. Use a new bundle version/cache location; active versions are never overwritten."
+                "Native bundle integrity failure: ${entry.path}. Use a new bundle version/cache location; " +
+                    "active versions are never overwritten."
             }
             require(!entry.executable || Files.isExecutable(path)) { "Native probe is not executable" }
         }
@@ -383,14 +476,8 @@ internal class NativeProvisioner(
 
     fun provision(explicitBackend: String? = env["TRITON_BACKEND_DIR"]): NativeInstallation {
         val target = platform()
-
-        fun explicit(name: String): Path? =
-            env[name]?.let {
-                require(it.isNotBlank()) { "$name is explicitly set but empty" }
-                canonical(Path.of(it))
-            }
-        val home = explicit("TRITON_HOME")
-        val runtime = explicit("TRITON_RUNTIME_DIR") ?: home
+        val home = explicitEnvPath("TRITON_HOME")
+        val runtime = explicitEnvPath("TRITON_RUNTIME_DIR") ?: home
         require(explicitBackend == null || explicitBackend.isNotBlank()) { "TRITON_BACKEND_DIR is explicitly set but empty" }
         val backend = explicitBackend?.let { canonical(Path.of(it)) }
         require(runtime != null || backend == null) {
@@ -399,25 +486,9 @@ internal class NativeProvisioner(
         val cache = BundleCache(cacheRoot ?: defaultCache(target), resources)
         val (directory, manifest) =
             if (runtime != null) {
-                if (home != null) require(Files.isDirectory(home, NOFOLLOW_LINKS)) { "Invalid explicit TRITON_HOME: $home" }
-                require(Files.isRegularFile(runtime.resolve("manifest.json"), NOFOLLOW_LINKS)) {
-                    "Invalid explicit native runtime: $runtime. Supply a verified bundle with manifest.json using TRITON_RUNTIME_DIR."
-                }
-                val bytes = Files.newInputStream(runtime.resolve("manifest.json")).use { it.readNBytes(1024 * 1024 + 1) }
-                require(bytes.size <= 1024 * 1024) { "Oversized explicit native manifest" }
-                val m = nativeJson.decodeFromString<NativeManifest>(bytes.decodeToString())
-                m.validate(target)
-                cache.verify(runtime, m)
-                probe(runtime, m, target)
-                runtime to m
+                explicitRuntime(runtime, home, target, cache)
             } else {
-                val bytes =
-                    resources.open("native/${target.id}/manifest.json")?.use { it.readNBytes(1024 * 1024 + 1) }
-                        ?: error(
-                            "No bundled native distribution for ${target.id}. Package one or set TRITON_RUNTIME_DIR. No system Triton installation is searched.",
-                        )
-                cache.withProbe(bytes, target) { dir, m -> probe(dir, m, target) }
-                cache.provision(bytes, target)
+                embeddedRuntime(target, cache)
             }
         val backends = backend ?: home?.resolve("backends") ?: directory.resolve("backends")
         require(
@@ -427,6 +498,47 @@ internal class NativeProvisioner(
             "Invalid explicit/selected backend directory: $backends"
         }
         return NativeInstallation(directory, backends, manifest)
+    }
+
+    private fun explicitEnvPath(name: String): Path? =
+        env[name]?.let {
+            require(it.isNotBlank()) { "$name is explicitly set but empty" }
+            canonical(Path.of(it))
+        }
+
+    /** An operator-supplied bundle is verified and probed in place; the cache is never consulted. */
+    private fun explicitRuntime(
+        runtime: Path,
+        home: Path?,
+        target: NativePlatform,
+        cache: BundleCache,
+    ): Pair<Path, NativeManifest> {
+        if (home != null) require(Files.isDirectory(home, NOFOLLOW_LINKS)) { "Invalid explicit TRITON_HOME: $home" }
+        require(Files.isRegularFile(runtime.resolve("manifest.json"), NOFOLLOW_LINKS)) {
+            "Invalid explicit native runtime: $runtime. " +
+                "Supply a verified bundle with manifest.json using TRITON_RUNTIME_DIR."
+        }
+        val bytes = Files.newInputStream(runtime.resolve("manifest.json")).use { it.readNBytes(MAX_MANIFEST_BYTES + 1) }
+        require(bytes.size <= MAX_MANIFEST_BYTES) { "Oversized explicit native manifest" }
+        val manifest = nativeJson.decodeFromString<NativeManifest>(bytes.decodeToString())
+        manifest.validate(target)
+        cache.verify(runtime, manifest)
+        probe(runtime, manifest, target)
+        return runtime to manifest
+    }
+
+    private fun embeddedRuntime(
+        target: NativePlatform,
+        cache: BundleCache,
+    ): Pair<Path, NativeManifest> {
+        val bytes =
+            resources.open("native/${target.id}/manifest.json")?.use { it.readNBytes(MAX_MANIFEST_BYTES + 1) }
+                ?: error(
+                    "No bundled native distribution for ${target.id}. Package one or set TRITON_RUNTIME_DIR. " +
+                        "No system Triton installation is searched.",
+                )
+        cache.withProbe(bytes, target) { dir, manifest -> probe(dir, manifest, target) }
+        return cache.provision(bytes, target)
     }
 
     private fun defaultCache(target: NativePlatform): Path {
@@ -464,7 +576,7 @@ internal fun validateGpu(
         require(fields == listOf("metal", "1")) { "Metal device is unavailable: $result" }
     } else {
         require(
-            fields.size == 3 && fields[0] == "cuda" && fields[2] == "121" &&
+            fields.size == CUDA_PROBE_FIELD_COUNT && fields[0] == "cuda" && fields[2] == "121" &&
                 (fields[1].toIntOrNull() ?: 0) >= manifest.minimumDriver,
         ) {
             "CUDA requires a compatible driver >= ${manifest.minimumDriver} and GB10/sm_121 device: $result"
@@ -472,7 +584,7 @@ internal fun validateGpu(
     }
 }
 
-private fun runNativeProbe(
+internal fun runNativeProbe(
     root: Path,
     manifest: NativeManifest,
     target: NativePlatform,
@@ -489,9 +601,11 @@ private fun runNativeProbe(
                 environment().keys.removeAll { it.startsWith("DYLD_") || it == "LD_PRELOAD" || it == "LD_LIBRARY_PATH" }
             }.start()
     try {
-        require(process.waitFor(15, TimeUnit.SECONDS)) { "Native GPU probe timed out" }
-        val output = process.inputStream.readNBytes(4097)
-        require(output.size <= 4096 && process.exitValue() == 0) { "Native GPU/ABI probe failed: ${output.decodeToString()}" }
+        require(process.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) { "Native GPU probe timed out" }
+        val output = process.inputStream.readNBytes(MAX_PROBE_OUTPUT_BYTES + 1)
+        require(output.size <= MAX_PROBE_OUTPUT_BYTES && process.exitValue() == 0) {
+            "Native GPU/ABI probe failed: ${output.decodeToString()}"
+        }
         val lines = output.decodeToString().trim().lines()
         if (target == NativePlatform.Cuda) {
             require(
@@ -539,7 +653,10 @@ internal object NativeRuntime {
                 System.load(file.toString())
                 loaded.add(file)
             }
-        } catch (t: Throwable) {
+            // System.load reports every failure mode as a Throwable, linkage errors included.
+        } catch (
+            @Suppress("TooGenericExceptionCaught") t: Throwable,
+        ) {
             failure = t
             throw IllegalStateException("Loading selected native bundle at $root failed: ${t.message}. No system fallback.", t)
         }

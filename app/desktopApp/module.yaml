@@ -9,7 +9,18 @@ dependencies:
   - $libs.kotlinx.coroutines.swing
   - $libs.logback.classic
 
+test-dependencies:
+  - $compose.uiTest
+  - $ktor.client.mock
+  - $ktor.client.contentNegotiation
+  - $ktor.serialization.kotlinx.json
+
 settings:
   compose: enabled
+  # Enables the ktor catalog for test-only MockEngine dependencies.
+  ktor: enabled
   jvm:
     mainClass: org.gsio.kkt.MainKt
+
+plugins:
+  code-quality: enabled
