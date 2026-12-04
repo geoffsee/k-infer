@@ -1,5 +1,6 @@
 package org.gsio.kkt.runtime
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ConnectionHints
@@ -8,6 +9,7 @@ import org.gsio.kkt.RuntimeSettingsRequest
 import org.gsio.kkt.RuntimeSettingsResponse
 import org.gsio.kkt.ServerHealthResponse
 import org.gsio.kkt.StreamEvent
+import org.slf4j.LoggerFactory
 
 /**
  * Process-scoped chat facade. Session memory, generation, and asynchronous model loading
@@ -152,10 +154,21 @@ class ChatService private constructor(
         return local + remote
     }
 
-    suspend fun listStoredModels(): List<StoredModel> =
-        loader.provisioner.store
-            ?.let { S3ModelArtifactStore(it).use { remote -> remote.listModels() } }
-            .orEmpty()
+    // Credential resolution, transport, and S3 service failures all leave local discovery usable.
+    @Suppress("TooGenericExceptionCaught")
+    suspend fun listStoredModels(): List<StoredModel> {
+        val store = loader.provisioner.store ?: return emptyList()
+        return try {
+            S3ModelArtifactStore(store).use { it.listModels() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            LoggerFactory
+                .getLogger(ChatService::class.java)
+                .warn("Remote model listing failed ({}). Returning locally available models.", error.javaClass.simpleName)
+            emptyList()
+        }
+    }
 
     override fun close() {
         loader.invalidate()

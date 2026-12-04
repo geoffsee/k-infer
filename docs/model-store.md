@@ -79,7 +79,7 @@ An existing but malformed default file is an error, not silently ignored. This c
 
 - `POST /settings` accepts an optional `modelVersion`. Omitting it retains the previous value; a version change reloads the model.
 - `/model/load/stream` reports download progress (`bytesLoaded`, `totalBytes`, `etaMs`) during the `resolve` stage.
-- `GET /v1/models` and the model picker list bucket contents on demand alongside local and cached models. Uncached artifacts appear as `modelId@version`. A raw checkpoint identified by `config.json` appears as a snapshot and requires packaging before Triton can load it. Health checks use only local and cached information.
+- `GET /v1/models` and the model picker list bucket contents on demand alongside local and cached models. Uncached artifacts appear as `modelId@version`. A raw checkpoint identified by `config.json` appears as a snapshot and requires packaging before Triton can load it. If remote discovery fails, the server logs a warning and returns local and cached models with the usual echo fallback. Health checks use only local and cached information.
 - Remote model capability (chat/embed/image) comes from the materialized `config.pbtxt`.
 
 ## Client behavior
