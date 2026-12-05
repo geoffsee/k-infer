@@ -4,14 +4,12 @@ tasks:
       moduleRoot: ${module.rootDir}
       sources: ${module.rootDir}/../kernels
       lock: ${module.rootDir}/../native/dependencies.lock.json
-      pipeline: ${module.rootDir}/../scripts/native_bundle.py
       outputDir: ${taskOutputDir}
       settings: ${pluginSettings}
   dependencyPackage:
     action: !org.gsio.kinfer.nativebuild.dependencyPackage
       moduleRoot: ${module.rootDir}
       lock: ${module.rootDir}/../native/dependencies.lock.json
-      pipeline: ${module.rootDir}/../scripts/native_bundle.py
       buildOutput: ${tasks.nativeBuild.action.outputDir}
       outputDir: ${taskOutputDir}
       settings: ${pluginSettings}
@@ -19,7 +17,6 @@ tasks:
     action: !org.gsio.kinfer.nativebuild.distributionAssembly
       moduleRoot: ${module.rootDir}
       lock: ${module.rootDir}/../native/dependencies.lock.json
-      pipeline: ${module.rootDir}/../scripts/native_bundle.py
       outputDir: ${taskOutputDir}
       settings: ${pluginSettings}
 

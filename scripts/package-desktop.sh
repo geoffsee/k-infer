@@ -16,7 +16,7 @@ cp "$ROOT/build/dist/server/k-infer-server.jar" "$OUT_DIR/k-infer-server.jar"
 # relocated sidecar runtime too, so it does not depend on a build-machine SDK directory.
 development=()
 if [[ "${K_INFER_NATIVE_DEVELOPMENT:-false}" == true ]]; then development=(--development); fi
-python3 "$ROOT/scripts/native_bundle.py" assemble \
+./kotlin run -m dev-tools -- native assemble \
   --bundles "$K_INFER_NATIVE_BUNDLES" --mode "$K_INFER_NATIVE_MODE" \
   --output "$OUT_DIR" "${development[@]}"
 

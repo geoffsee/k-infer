@@ -28,13 +28,12 @@ Preserve the in-process Kotlin → JavaCPP/JNI → Triton architecture. Do not r
 ```bash
 ./kotlin test -m runtime
 ./kotlin test -m server
-python3 -m unittest discover -s scripts -p 'test_native_*.py'
-python3 -m unittest discover -s scripts -p 'test_code_quality.py'
-python3 scripts/code_quality.py check
+./kotlin test -m native-tools -m dev-tools
+./kotlin run -m dev-tools -- check
 ./kotlin check
 ```
 
-`./kotlin check` runs tests and the local plugin's ktlint/detekt checks. Use `./kotlin do format` to fix formatting. `code_quality.py check` runs the Toolchain checks and the 70% JVM line-coverage gate. Coverage alone is `python3 scripts/code_quality.py coverage`. The [code quality guide](docs/code-quality.md) covers tool pins, configuration, coverage scope, and reports.
+`./kotlin check` runs tests and the local plugin's ktlint/detekt checks. Use `./kotlin do format` to fix formatting. `./kotlin run -m dev-tools -- check` runs the Toolchain checks and the 70% JVM line-coverage gate. Coverage alone is `./kotlin run -m dev-tools -- coverage`. The [code quality guide](docs/code-quality.md) covers tool pins, configuration, coverage scope, and reports.
 
 The server's model-dependent tests return early when `TRITON_MODEL_REPOSITORY` is absent. A green echo-only run does not validate GPU inference.
 

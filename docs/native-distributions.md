@@ -32,7 +32,7 @@ Each artifact has `component`, `version`, `provenance`, `path`, `sha256`, `desti
 The pipeline verifies supplied inputs; it does not infer production approval from a Homebrew or system installation. To audit explicit inputs:
 
 ```bash
-python3 scripts/native_bundle.py audit --target macos-arm64-metal \
+./kotlin run -m dev-tools -- native audit --target macos-arm64-metal \
   --audit-path /absolute/path/to/sdk \
   --audit-path /absolute/path/to/native.jar --output build/native/audit.json
 ```
@@ -40,7 +40,7 @@ python3 scripts/native_bundle.py audit --target macos-arm64-metal \
 `devlock` reads `--inputs/devlock-inputs.json`. This file explicitly supplies `sdk`, `tools`, `searchDirs`, `artifacts` (with license inputs), and optional `cmakePrefixes`/`runtimeLoaded`. It walks the development closure, records hashes and the observed ABI baseline, and writes an **unapproved** lock to `--output`. Automatic license discovery is limited to Homebrew Cellar notices; declare other libraries and notices explicitly.
 
 ```bash
-python3 scripts/native_bundle.py devlock --inputs /absolute/path/to/dev-inputs \
+./kotlin run -m dev-tools -- native devlock --inputs /absolute/path/to/dev-inputs \
   --target macos-arm64-metal --output build/native/development.lock.json
 ```
 
@@ -51,9 +51,9 @@ Local acquisition is offline by default. Only `acquire --allow-download` permits
 After filling the lock with verified inputs:
 
 ```bash
-python3 scripts/native_bundle.py build --target macos-arm64-metal \
+./kotlin run -m dev-tools -- native build --target macos-arm64-metal \
   --inputs /absolute/path/to/pinned-inputs --output build/native/compile
-python3 scripts/native_bundle.py package --target macos-arm64-metal \
+./kotlin run -m dev-tools -- native package --target macos-arm64-metal \
   --inputs /absolute/path/to/pinned-inputs --build-output build/native/compile \
   --output build/native/bundles
 K_INFER_NATIVE_MODE=macos-arm64-metal \
@@ -61,7 +61,7 @@ K_INFER_NATIVE_BUNDLES="$PWD/build/native/bundles" \
 ./scripts/package-server.sh
 ```
 
-For development, pass `--lock build/native/development.lock.json` to both Python commands and explicitly set `K_INFER_NATIVE_DEVELOPMENT=true` for packaging. This bypasses only the release-approval gate, not hashes, closure, ABI, licenses, or shared JVM/JNI version checks. Use new package output directories rather than overwriting existing bundles.
+For development, pass `--lock build/native/development.lock.json` to both CLI commands and explicitly set `K_INFER_NATIVE_DEVELOPMENT=true` for packaging. This bypasses only the release-approval gate, not hashes, closure, ABI, licenses, or shared JVM/JNI version checks. Use new package output directories rather than overwriting existing bundles.
 
 Use `linux-arm64-cuda-sm121` on the matching Linux build host. Put both completed platform directories under one bundle root, then select `K_INFER_NATIVE_MODE=universal` to assemble an aggregate. Missing platforms or mismatched bundle/JVM/JNI versions fail assembly.
 
@@ -73,7 +73,7 @@ K_INFER_NATIVE_INPUTS=/absolute/path/to/pinned-inputs ./kotlin do nativeBuild -m
 K_INFER_NATIVE_INPUTS=/absolute/path/to/pinned-inputs ./kotlin do dependencyPackage -m runtime
 ```
 
-Its `distributionAssembly` task supplies `generated.resources` to runtime, and therefore the server jar. It uses completed bundles, not the native-build task. The commands above use the version-controlled release lock; use Python's explicit `--lock` for development locks.
+Its `distributionAssembly` task supplies `generated.resources` to runtime, and therefore the server jar. It uses completed bundles, not the native-build task. The commands above use the version-controlled release lock; use the CLI's explicit `--lock` for development locks.
 
 | Build environment variable | Meaning |
 | --- | --- |
@@ -105,7 +105,7 @@ There is no implicit `/opt/tritonserver`, home SDK, or JavaCPP preset-build disc
 ## Validation
 
 ```bash
-python3 -m unittest discover -s scripts -p 'test_native_*.py'
+./kotlin test -m native-tools -m native-distribution
 ./kotlin test -m runtime
 ./kotlin test -m server
 TRITON_MODEL_REPOSITORY=/absolute/path/to/models TRITON_MODEL_NAME=chat-model \

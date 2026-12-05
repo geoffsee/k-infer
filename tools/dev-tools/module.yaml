@@ -1,0 +1,16 @@
+product: jvm/app
+
+dependencies:
+  - //tools/native-tools
+  - $kotlin.serialization.json
+
+settings:
+  kotlin:
+    serialization: enabled
+  jvm:
+    mainClass: org.gsio.kinfer.devtools.MainKt
+    jdk:
+      version: 21
+
+plugins:
+  code-quality: enabled

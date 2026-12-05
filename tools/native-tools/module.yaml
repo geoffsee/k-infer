@@ -1,0 +1,16 @@
+product: jvm/lib
+
+dependencies:
+  - $kotlin.serialization.json
+  - $libs.commons.compress
+
+settings:
+  kotlin:
+    serialization: enabled
+  # Also loaded by the native-distribution Toolchain plugin, which runs on JDK 21.
+  jvm:
+    jdk:
+      version: 21
+
+plugins:
+  code-quality: enabled

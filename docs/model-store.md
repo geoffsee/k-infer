@@ -87,4 +87,8 @@ An existing but malformed default file is an error, not silently ignored. This c
 
 `createClient()` sets the endpoint URL, region, `forcePathStyle = true`, and exactly one credential provider for the configured mode. The caller owns and must close the S3 client; client construction does not validate network access or bucket permissions.
 
+## End-to-end check
+
+`./kotlin run -m dev-tools -- model-store-e2e` packages the server, serves a seeded store from a local HTTP server, and starts the server on port 8080 with an isolated cache. It verifies the materialized cache entry, the remote version in `/v1/models`, and offline reuse after the store stops. Port 8080 must be free. Stub weights mean the native load itself is expected to fail.
+
 Source: [ModelStoreConfig](../runtime/src/models/ModelStoreConfig.kt), [ModelProvisioner](../runtime/src/models/ModelProvisioner.kt), and [example properties](../runtime/model-store.example.properties).

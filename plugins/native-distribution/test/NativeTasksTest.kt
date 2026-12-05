@@ -12,82 +12,72 @@ import kotlin.test.assertTrue
 class NativeTasksTest {
     private val moduleRoot = createTempDirectory("plugin-module")
     private val lock = moduleRoot.resolve("dependencies.lock.json")
-
-    /** A stand-in bundle pipeline: records the arguments it was invoked with, then exits with [exitCode]. */
-    private fun pipeline(exitCode: Int = 0): Path {
-        val script = moduleRoot.resolve("native_bundle_$exitCode.py")
-        Files.write(
-            script,
-            """
-            import pathlib, sys
-
-            args = sys.argv[1:]
-            output = pathlib.Path(args[args.index("--output") + 1])
-            output.mkdir(parents=True, exist_ok=True)
-            (output / "argv.txt").write_text("\n".join(args))
-            sys.exit($exitCode)
-            """.trimIndent().toByteArray(),
-        )
-        return script
-    }
+    private val noEnv: (String) -> String? = { null }
 
     private fun settings(assemblyMode: String) =
         object : Settings {
             override val mode: String get() = assemblyMode
         }
 
+    private class Call(
+        val lock: Path,
+        val bundles: Path,
+        val output: Path,
+        val mode: String,
+        val development: Boolean,
+    )
+
     @Test
     fun assemblyWithoutANativeModeRemovesAnyEmbeddedBundle() {
-        if (System.getenv("K_INFER_NATIVE_MODE") != null) return
         val outputDir = createTempDirectory("plugin-output")
         Files.createDirectories(outputDir.resolve("native/macos-arm64-metal"))
-        distributionAssembly(
-            moduleRoot = moduleRoot,
-            lock = lock,
-            pipeline = pipeline(),
-            outputDir = outputDir,
-            settings = object : Settings {},
-        )
+        var called = false
+        assembleDistribution(moduleRoot, lock, outputDir, object : Settings {}, noEnv) { _, _, _, _, _ -> called = true }
         assertFalse(Files.exists(outputDir.resolve("native")), "echo/cloud-only builds must embed nothing")
-        assertFalse(Files.exists(outputDir.resolve("argv.txt")), "the pipeline must not run for mode=none")
+        assertFalse(called, "the pipeline must not run for mode=none")
     }
 
     @Test
     fun assemblyPassesTheResolvedBundleDirectoryAndModeToThePipeline() {
-        if (System.getenv("K_INFER_NATIVE_MODE") != null || System.getenv("K_INFER_NATIVE_BUNDLES") != null) return
         val outputDir = createTempDirectory("plugin-output")
-        distributionAssembly(
-            moduleRoot = moduleRoot,
-            lock = lock,
-            pipeline = pipeline(),
-            outputDir = outputDir,
-            settings = settings("embedded"),
-        )
-        val argv = Files.readString(outputDir.resolve("argv.txt")).lines()
-        assertEquals("assemble", argv.first())
-        assertEquals(moduleRoot.parent.toString(), argv[argv.indexOf("--repo") + 1])
-        assertEquals(lock.toString(), argv[argv.indexOf("--lock") + 1])
-        assertEquals(moduleRoot.resolve("../native/bundles").normalize().toString(), argv[argv.indexOf("--bundles") + 1])
-        assertEquals("embedded", argv[argv.indexOf("--mode") + 1])
-        assertEquals(outputDir.toString(), argv[argv.indexOf("--output") + 1])
-        assertFalse("--development" in argv, "unapproved bundles are embedded only on explicit request")
+        val calls = mutableListOf<Call>()
+        assembleDistribution(moduleRoot, lock, outputDir, settings("embedded"), noEnv) { l, b, o, m, d -> calls += Call(l, b, o, m, d) }
+        val call = calls.single()
+        assertEquals(lock, call.lock)
+        assertEquals(moduleRoot.resolve("../native/bundles").normalize(), call.bundles)
+        assertEquals("embedded", call.mode)
+        assertEquals(outputDir, call.output)
+        assertFalse(call.development, "unapproved bundles are embedded only on explicit request")
+    }
+
+    @Test
+    fun environmentOverridesSelectModeBundlesAndDevelopment() {
+        val env =
+            mapOf(
+                "K_INFER_NATIVE_MODE" to "universal",
+                "K_INFER_NATIVE_BUNDLES" to "/abs/bundles",
+                "K_INFER_NATIVE_DEVELOPMENT" to "true",
+            )
+        val calls = mutableListOf<Call>()
+        assembleDistribution(moduleRoot, lock, moduleRoot, settings("embedded"), env::get) { l, b, o, m, d -> calls += Call(l, b, o, m, d) }
+        assertEquals(Path.of("/abs/bundles"), calls.single().bundles)
+        assertEquals("universal", calls.single().mode)
+        assertTrue(calls.single().development)
     }
 
     @Test
     fun aFailingPipelineFailsTheTask() {
-        if (System.getenv("K_INFER_NATIVE_MODE") != null) return
-        val outputDir = createTempDirectory("plugin-output")
+        Files.writeString(lock, "{}")
         val error =
             assertFailsWith<IllegalStateException> {
-                distributionAssembly(
-                    moduleRoot = moduleRoot,
-                    lock = lock,
-                    pipeline = pipeline(exitCode = 7),
-                    outputDir = outputDir,
-                    settings = settings("embedded"),
-                )
+                assembleDistribution(moduleRoot, lock, createTempDirectory("plugin-output"), settings("macos-arm64-metal"), noEnv)
             }
         assertTrue(error.message!!.contains("Native assemble failed"), error.message)
+        val missing =
+            assertFailsWith<IllegalStateException> {
+                assembleDistribution(moduleRoot, moduleRoot.resolve("absent.json"), moduleRoot, settings("universal"), noEnv)
+            }
+        assertTrue(missing.message!!.contains("Native assemble failed"), missing.message)
     }
 
     @Test
@@ -96,27 +86,13 @@ class NativeTasksTest {
         val outputDir = createTempDirectory("plugin-output")
         val build =
             assertFailsWith<IllegalStateException> {
-                nativeBuild(
-                    moduleRoot = moduleRoot,
-                    sources = moduleRoot.resolve("../kernels").normalize(),
-                    lock = lock,
-                    pipeline = pipeline(),
-                    outputDir = outputDir,
-                    settings = object : Settings {},
-                )
+                nativeBuild(moduleRoot, moduleRoot.resolve("../kernels").normalize(), lock, outputDir, object : Settings {})
             }
         assertTrue(build.message!!.contains("K_INFER_NATIVE_INPUTS"), build.message)
 
         val pack =
             assertFailsWith<IllegalStateException> {
-                dependencyPackage(
-                    moduleRoot = moduleRoot,
-                    lock = lock,
-                    pipeline = pipeline(),
-                    buildOutput = outputDir,
-                    outputDir = outputDir,
-                    settings = object : Settings {},
-                )
+                dependencyPackage(moduleRoot, lock, outputDir, outputDir, object : Settings {})
             }
         assertTrue(pack.message!!.contains("K_INFER_NATIVE_INPUTS"), pack.message)
     }
