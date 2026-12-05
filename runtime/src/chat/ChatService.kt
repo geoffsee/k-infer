@@ -2,6 +2,9 @@ package org.gsio.kkt.runtime
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ConnectionHints
 import org.gsio.kkt.GenerationMetrics
@@ -130,12 +133,26 @@ class ChatService private constructor(
         return ChatResponse(reply = text, metrics = metrics, mode = mode)
     }
 
+    private val selectionMutex = Mutex()
+
     /** Stateless OpenAI-style generation, without session memory. */
     suspend fun generateFromMessages(
         messages: List<Pair<String, String>>,
         maxTokens: Int = 96,
         temperature: Float = 0.2f,
-    ): ChatResponse = components.generation.generateFromMessages(messages, maxTokens, temperature)
+        model: String? = null,
+    ): ChatResponse {
+        val localStore = config.modelStore != null && wantsMetal(config.snapshot())
+        if (!localStore || model.isNullOrBlank() || model == "echo") {
+            return components.generation.generateFromMessages(messages, maxTokens, temperature)
+        }
+        return selectionMutex.withLock {
+            val generation = awaitLocalModel(model, loader)
+            components.generation.generateFromMessages(messages, maxTokens, temperature).also {
+                check(loader.loadGeneration.get() == generation) { "Model selection changed during generation" }
+            }
+        }
+    }
 
     fun streamReply(
         sessionId: String,
@@ -148,7 +165,7 @@ class ChatService private constructor(
         val local = config.availableModels().map { it to config.modelCapability(it) }
         val remote =
             loader.provisioner.cache.list().map { entry ->
-                "${entry.manifest.modelId}@${entry.manifest.version}" to
+                entry.ref to
                     config.modelCapability(entry.manifest.modelId, entry.repository)
             }
         return local + remote
@@ -176,6 +193,30 @@ class ChatService private constructor(
         loader.close()
         cloud.close()
     }
+}
+
+private suspend fun ChatService.awaitLocalModel(
+    model: String,
+    loader: MetalModelLoader,
+): Int {
+    val (name, version) = splitModelRef(model)
+    requireSafeModelSegment("id", name)
+    version?.let { requireSafeModelSegment("version", it) }
+    val previous = config.snapshot()
+    if (previous.modelName != name || previous.modelVersion != version) {
+        applySettings(RuntimeSettingsRequest(modelName = name, modelVersion = version.orEmpty()))
+    } else if (metalOrNull() == null && loader.modelLoadProgress().state != "loading") {
+        loader.requestMetalLoad(name, previous.modelRepositoryPath, "request")
+    }
+    val generation = loader.loadGeneration.get()
+    val load = loader.streamModelLoad().last()
+    check(
+        load.state == "ready" && metalOrNull()?.modelName == name &&
+            (version == null || loader.loadedRemote.get()?.version == version),
+    ) {
+        load.error ?: "Could not load `$model`: ${load.message}"
+    }
+    return generation
 }
 
 private class ChatComponents(

@@ -28,7 +28,12 @@ class ModelCache(
         val manifestHash: String,
     ) {
         val repository: Path get() = directory.resolve("repo")
-        val ref: String get() = "${manifest.modelId}@${manifest.version}"
+        val ref: String get() =
+            if (manifest.metadata["source"] == manifest.modelId && manifest.createdAt.isEmpty()) {
+                manifest.modelId
+            } else {
+                "${manifest.modelId}@${manifest.version}"
+            }
     }
 
     companion object {
@@ -46,6 +51,27 @@ class ModelCache(
             version: String,
             hash: String,
         ) = "$version-$hash"
+    }
+
+    /** Serialize raw downloads before their content hashes are available for the normal promotion lock. */
+    internal fun loadSnapshot(
+        model: StoredModel,
+        fetch: () -> Entry,
+    ): Entry {
+        requireSafeModelSegment("id", model.id)
+        val modelDir = root.resolve(model.id)
+        privateDirectories(modelDir)
+        val lockPath = modelDir.resolve(".snapshot.lock")
+        synchronized(locks.computeIfAbsent(lockPath) { Any() }) {
+            FileChannel.open(lockPath, CREATE, WRITE, NOFOLLOW_LINKS).use { channel ->
+                channel.lock().use {
+                    val known = model.version ?: defaultVersion(model.id)
+                    val entry = known?.let { find(model.id, it) } ?: fetch()
+                    if (model.version == null) recordDefault(model.id, entry.manifest.version)
+                    return entry
+                }
+            }
+        }
     }
 
     /** Returns a fully verified entry for an exact version, or null when not cached. */

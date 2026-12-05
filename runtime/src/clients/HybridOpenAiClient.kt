@@ -30,7 +30,7 @@ internal class HybridOpenAiClient(
         require(messages.any { it.first == "user" }) { "messages must include a user turn" }
         val maxTokens = request.maxTokens ?: request.maxCompletionTokens ?: DEFAULT_MAX_TOKENS
         val temperature = (request.temperature ?: DEFAULT_TEMPERATURE).toFloat()
-        val result = chat.generateFromMessages(messages, maxTokens, temperature)
+        val result = chat.generateFromMessages(messages, maxTokens, temperature, model)
         val promptTokens =
             result.metrics?.promptTokens
                 ?: estimateTokens(messages.joinToString(" ") { it.second })

@@ -42,7 +42,7 @@ CMake accepts only architecture 121 for this variant. Runtime probes reject miss
 
 ## Models and startup
 
-Only compatible `model_type: "lfm2_moe"` ModelOpt NVFP4 checkpoints are supported. See [models](../models.md) for layout and geometry restrictions.
+Only compatible `model_type: "lfm2_moe"` BF16 or ModelOpt NVFP4 checkpoints are supported. See [models](../models.md) for layout and geometry restrictions.
 
 Use the shared chat tensor contract with `backend: "cuda"` in `config.pbtxt`:
 Embed a complete Linux bundle or select one with `TRITON_RUNTIME_DIR`; `/opt/tritonserver` is not searched implicitly.

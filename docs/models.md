@@ -9,7 +9,7 @@ Checkpoint compatibility depends on architecture, tensor layout, and quantizatio
 | Metal | Llama-style dense decoder, dense Qwen3 | Expected Hugging Face-style tensors; BF16/F16 or MLX packed 4/8-bit weights, group size 64 |
 | Metal | Local hidden-state embeddings | Requires the supported LLM engine and an `EMBEDDING` output |
 | Metal | Experimental image task | Procedural Metal image path with FLUX.2-klein labeling; not full validated checkpoint execution |
-| CUDA | `lfm2_moe` chat and embeddings | ModelOpt NVFP4 layout; supported hybrid short-convolution/GQA/MoE geometry |
+| CUDA | `lfm2_moe` chat and embeddings | BF16 or ModelOpt NVFP4 layout; supported hybrid short-convolution/GQA/MoE geometry |
 
 CUDA currently requires head dimension 64, convolution kernel size 3, and no convolution bias. The code is not a general CUDA engine for arbitrary Llama, Qwen, GGUF, AWQ, GPTQ, or every FP4 layout.
 
@@ -82,4 +82,4 @@ K_INFER_BACKEND=local \
 
 Watch `/model/load/stream` and inspect `/health`. Use [troubleshooting](troubleshooting.md) if the service falls back to echo or fails warmup.
 
-Weights and tokenizer assets retain their own licenses. See [model-store access](model-store.md) for remote storage; it does not replace local repository setup.
+Weights and tokenizer assets retain their own licenses. See [model-store access](model-store.md) for automatic provisioning of compatible remote LFM snapshots.
