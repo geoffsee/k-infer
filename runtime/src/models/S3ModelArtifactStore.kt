@@ -2,11 +2,13 @@ package org.gsio.kkt.runtime
 
 import aws.sdk.kotlin.services.s3.S3Client
 import aws.sdk.kotlin.services.s3.model.GetObjectRequest
+import aws.sdk.kotlin.services.s3.model.ListObjectsV2Request
+import aws.sdk.kotlin.services.s3.paginators.listObjectsV2Paginated
 import aws.smithy.kotlin.runtime.content.writeToOutputStream
 import java.io.ByteArrayOutputStream
 import java.nio.file.Path
 
-/** Reads the explicit index and versioned artifacts under the configured bucket/prefix. */
+/** Lists models and reads versioned artifacts under the configured bucket/prefix. */
 class S3ModelArtifactStore(
     private val config: ModelStoreConfig,
     environment: Map<String, String> = System.getenv(),
@@ -15,7 +17,24 @@ class S3ModelArtifactStore(
 
     private fun key(vararg parts: String) = (listOf(config.prefix).filter { it.isNotEmpty() } + parts).joinToString("/")
 
-    override suspend fun index(): ByteArray = small(key(MODEL_INDEX_KEY))
+    override suspend fun listModels(): List<StoredModel> {
+        val root = if (config.prefix.isEmpty()) "" else "${config.prefix}/"
+        val request =
+            ListObjectsV2Request {
+                bucket = config.bucket
+                prefix = root
+            }
+        val found = mutableSetOf<StoredModel>()
+        client.listObjectsV2Paginated(request).collect { page ->
+            page.contents.orEmpty().forEach { item ->
+                item.key
+                    ?.removePrefix(root)
+                    ?.let(::modelFromKey)
+                    ?.let(found::add)
+            }
+        }
+        return found.sortedWith(compareBy({ it.ref }, { it.snapshot })).distinctBy { it.ref }
+    }
 
     override suspend fun manifest(
         modelId: String,
@@ -58,4 +77,20 @@ class S3ModelArtifactStore(
         }
 
     override fun close() = client.close()
+}
+
+private const val NAMESPACED_REVISION_DEPTH = 3
+
+private fun modelFromKey(key: String): StoredModel? {
+    val parts = key.split('/')
+    val folders = parts.dropLast(1)
+    if (folders.isEmpty() || !folders.all(::isSafeModelSegment)) return null
+    val marker = parts.last()
+    return when {
+        marker == MODEL_MANIFEST_NAME && folders.size == 2 -> StoredModel(folders.first(), folders.last())
+        marker != "config.json" || folders.size > NAMESPACED_REVISION_DEPTH -> null
+        folders.size == 1 -> StoredModel(folders.single(), null, snapshot = true)
+        folders.size == NAMESPACED_REVISION_DEPTH && folders.last() == "files" -> null
+        else -> StoredModel(folders.dropLast(1).joinToString("/"), folders.last(), snapshot = true)
+    }
 }

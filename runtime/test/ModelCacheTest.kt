@@ -18,7 +18,9 @@ internal class LocalStore(
     var downloads = 0
     var failAfterBytes = -1
 
-    override suspend fun index(): ByteArray = fixture.index("1.0.0" to true)
+    var models = listOf(StoredModel("tiny", "1.0.0"))
+
+    override suspend fun listModels() = models
 
     override suspend fun manifest(
         modelId: String,

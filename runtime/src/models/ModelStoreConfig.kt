@@ -51,7 +51,7 @@ data class ModelStoreConfig(
     val credentialPath: Path? = null,
     /** Profile inside [credentialPath], only for [CredentialMode.ProfileFile]. */
     val credentialProfile: String? = null,
-    /** Key prefix holding `model-store.json` and per-model artifacts. Empty means bucket root. */
+    /** Key prefix holding model objects and per-version artifacts. Empty means bucket root. */
     val prefix: String = DEFAULT_PREFIX,
 ) {
     init {

@@ -21,6 +21,7 @@ internal class ChatState(
     var statusNote by mutableStateOf("Connecting…")
     var showSettings by mutableStateOf(false)
     var modelMenuOpen by mutableStateOf(false)
+    var listedModels by mutableStateOf(emptyList<OpenAiModel>())
     var streamJob by mutableStateOf<Job?>(null)
     var loadStreamEpoch by mutableStateOf(0)
 
@@ -119,11 +120,22 @@ internal class ChatState(
         }
     }
 
+    fun openModelMenu() {
+        modelMenuOpen = true
+        scope.launch {
+            runCatching { chatClient.models() }
+                .onSuccess { listedModels = it.data.filter { model -> model.id != "echo" } }
+                .onFailure { statusNote = "Could not refresh model list: ${it.message}" }
+        }
+    }
+
     fun selectModel(model: String) {
         modelMenuOpen = false
         scope.launch {
             runCatching {
-                chatClient.applySettings(RuntimeSettingsRequest(modelName = model))
+                chatClient.applySettings(
+                    RuntimeSettingsRequest(modelName = model.substringBefore('@'), modelVersion = model.substringAfter('@', "")),
+                )
                 refreshHealth()
             }
         }

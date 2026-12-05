@@ -38,7 +38,21 @@ class S3ModelArtifactStoreTest {
                 call.requestURI.path
                     .removePrefix("/")
                     .substringAfter('/')
-            val body = objects[key]
+            val body =
+                if (call.requestURI.rawQuery
+                        .orEmpty()
+                        .contains("list-type=2")
+                ) {
+                    val second = call.requestURI.rawQuery.contains("continuation-token=next")
+                    val keys = if (second) objects.keys else listOf("models/org/repo/revision/config.json", "models/invalid/")
+                    val continuation = if (second) "" else "<NextContinuationToken>next</NextContinuationToken>"
+                    (
+                        "<ListBucketResult><IsTruncated>${!second}</IsTruncated>$continuation" +
+                            keys.joinToString("") { "<Contents><Key>$it</Key></Contents>" } + "</ListBucketResult>"
+                    ).encodeToByteArray()
+                } else {
+                    objects[key]
+                }
             if (body == null) {
                 call.sendResponseHeaders(404, -1)
             } else {
@@ -60,11 +74,10 @@ class S3ModelArtifactStoreTest {
         )
 
     @Test
-    fun readsIndexManifestAndStreamsWithoutSigning() {
+    fun listsModelsAndReadsManifestAndStreamsWithoutSigning() {
         val fixture = ArtifactFixture(Files.createTempDirectory("s3store"))
         val manifestBytes = fixture.manifestBytes()
         val manifest = ModelArtifacts.parseManifest(manifestBytes)
-        objects["models/model-store.json"] = fixture.index("1.0.0" to true)
         objects["models/tiny/1.0.0/artifact.json"] = manifestBytes
         manifest.files.forEach { file ->
             objects["models/tiny/1.0.0/files/${file.path}"] = fixture.files.getValue(file.path).encodeToByteArray()
@@ -72,11 +85,8 @@ class S3ModelArtifactStoreTest {
 
         ModelStoreConfig.run {
             S3ModelArtifactStore(config()).use { store ->
-                val index =
-                    kotlinx.coroutines.runBlocking {
-                        ModelArtifacts.parseIndex(store.index())
-                    }
-                assertEquals(listOf("tiny"), index.models.map { it.id })
+                val listed = kotlinx.coroutines.runBlocking { store.listModels() }
+                assertEquals(listOf(StoredModel("org/repo", "revision", true), StoredModel("tiny", "1.0.0")), listed)
                 val parsed =
                     kotlinx.coroutines.runBlocking {
                         ModelArtifacts.parseManifest(store.manifest("tiny", "1.0.0"))
@@ -115,11 +125,11 @@ class S3ModelArtifactStoreTest {
     }
 
     @Test
-    fun rejectsOversizedIndexObjects() {
-        objects["models/model-store.json"] = ByteArray(MAX_MODEL_MANIFEST_BYTES + 1)
+    fun rejectsOversizedManifestObjects() {
+        objects["models/tiny/v1/artifact.json"] = ByteArray(MAX_MODEL_MANIFEST_BYTES + 1)
         S3ModelArtifactStore(config()).use { store ->
             assertFailsWith<IllegalArgumentException> {
-                kotlinx.coroutines.runBlocking { store.index() }
+                kotlinx.coroutines.runBlocking { store.manifest("tiny", "v1") }
             }
         }
     }

@@ -1,5 +1,6 @@
 package org.gsio.kkt.runtime
 
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -12,6 +13,7 @@ import org.gsio.kkt.OpenAiChatMessage
 import org.gsio.kkt.OpenAiEmbeddingsRequest
 import org.gsio.kkt.OpenAiImagesRequest
 import org.gsio.kkt.OpenAiResponsesRequest
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.Base64
 import kotlin.io.path.writeText
@@ -23,7 +25,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-internal fun echoChat(model: String = ""): ChatService =
+internal fun echoChat(
+    model: String = "",
+    modelStore: ModelStoreConfig? = null,
+): ChatService =
     ChatService(
         config =
             RuntimeConfig(
@@ -33,6 +38,7 @@ internal fun echoChat(model: String = ""): ChatService =
                 initialModelName = model,
                 initialModelRepositoryPath = Files.createTempDirectory("openai-repo").toString(),
                 initialModelVersion = null,
+                modelStore = modelStore,
             ),
         startMetalAsync = false,
     )
@@ -67,6 +73,34 @@ class OpenAiCompatServiceTest {
                     .toSet(),
             )
             assertEquals("embed", service.getModel("embed")!!.capability)
+        }
+    }
+
+    @Test
+    fun deniedBucketListingPreservesLocalLookupsAndEcho() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { call -> call.use { it.sendResponseHeaders(403, -1) } }
+        server.start()
+        try {
+            val store = ModelStoreConfig("http://127.0.0.1:${server.address.port}", "us-east-1", "models", CredentialMode.Anonymous)
+            echoChat(modelStore = store).use { chat ->
+                Files
+                    .createDirectories(chat.config.modelRoot().resolve("embed"))
+                    .resolve("config.pbtxt")
+                    .writeText("""parameters { key: "task" string_value: "embed" }""")
+                val api = OpenAiCompatService(chat)
+                assertTrue(
+                    api
+                        .listModels()
+                        .data
+                        .map { it.id }
+                        .containsAll(listOf("embed", "echo")),
+                )
+                assertEquals("embed", api.getModel("embed")?.capability)
+                assertNull(api.getModel("missing"))
+            }
+        } finally {
+            server.stop(0)
         }
     }
 

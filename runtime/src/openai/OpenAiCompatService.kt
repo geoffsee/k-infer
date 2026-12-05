@@ -2,6 +2,7 @@ package org.gsio.kkt.runtime
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -54,7 +55,11 @@ class OpenAiCompatService(
                     add(OpenAiModel(id = "echo", created = now, capability = "chat"))
                 }
             }
-        return OpenAiModelList(data = discovered + extras)
+        val stored =
+            runBlocking { chat.listStoredModels() }.map { model ->
+                OpenAiModel(id = model.ref, created = now, capability = if (model.snapshot) "snapshot" else "unknown")
+            }
+        return OpenAiModelList(data = (discovered + stored + extras).distinctBy { it.id })
     }
 
     fun getModel(id: String): OpenAiModel? = listModels().data.firstOrNull { it.id == id }

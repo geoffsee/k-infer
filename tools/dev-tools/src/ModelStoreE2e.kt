@@ -110,6 +110,7 @@ private fun exerciseModelStore(
         check(server.isAlive) { "Server exited: ${server.exitValue()}" }
         http.available()
     }
+    check("$MODEL@$VERSION" in modelIds(http.get("/v1/models"))) { "Uncached remote model was not discovered" }
     println("settings: ${http.post("/settings", """{"modelName":"$MODEL"}""").text("message")}")
     awaitCondition(LOAD_SECONDS, "verified cache promotion") { cacheEntry(work) != null }
     val entry = checkNotNull(cacheEntry(work))

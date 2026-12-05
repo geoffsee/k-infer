@@ -48,9 +48,6 @@ internal fun seedModelStore(store: Path) {
             put("files", entries)
         }.toString(),
     )
-    store.resolve("models/models/model-store.json").writeText(
-        """{"models":[{"id":"$MODEL","versions":[{"version":"$VERSION","default":true}]}]}""",
-    )
 }
 
 internal class StoreServer(
@@ -66,7 +63,18 @@ internal class StoreServer(
                 requests.incrementAndGet()
                 val path = store.resolve(exchange.requestURI.path.removePrefix("/")).normalize()
                 val found = path.startsWith(store) && Files.isRegularFile(path)
-                if (found) {
+                val uri = exchange.requestURI
+                if (path == store.resolve("models") && "list-type=2" in uri.query.orEmpty().split('&')) {
+                    val prefix =
+                        uri.query
+                            .split('&')
+                            .firstOrNull { it.startsWith("prefix=") }
+                            ?.removePrefix("prefix=")
+                            .orEmpty()
+                    val body = listObjects(path, prefix).toByteArray()
+                    exchange.sendResponseHeaders(HTTP_OK, body.size.toLong())
+                    exchange.responseBody.write(body)
+                } else if (found) {
                     exchange.sendResponseHeaders(HTTP_OK, Files.size(path))
                     Files.newInputStream(path).use { it.copyTo(exchange.responseBody) }
                 } else {
@@ -81,3 +89,19 @@ internal class StoreServer(
         server.stop(0)
     }
 }
+
+private fun listObjects(
+    bucket: Path,
+    prefix: String,
+): String =
+    Files.walk(bucket).use { paths ->
+        val entries =
+            paths
+                .filter(Files::isRegularFile)
+                .map { bucket.relativize(it).joinToString("/") }
+                .filter { it.startsWith(prefix) }
+                .sorted()
+                .toList()
+                .joinToString("") { "<Contents><Key>$it</Key></Contents>" }
+        "<ListBucketResult><IsTruncated>false</IsTruncated>$entries</ListBucketResult>"
+    }

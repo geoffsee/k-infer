@@ -60,16 +60,6 @@ internal class ArtifactFixture(
                 ModelArtifactManifest.serializer(),
                 manifest(modelId, version),
             ).encodeToByteArray()
-
-    fun index(
-        vararg versions: Pair<String, Boolean>,
-        modelId: String = "tiny",
-    ): ByteArray =
-        modelJson
-            .encodeToString(
-                ModelIndex.serializer(),
-                ModelIndex(models = listOf(ModelIndexEntry(modelId, versions.map { ModelIndexVersion(it.first, it.second) }))),
-            ).encodeToByteArray()
 }
 
 class ModelArtifactsTest {
@@ -141,30 +131,6 @@ class ModelArtifactsTest {
 
         val badHash = fixture.manifest().copy(files = listOf(ModelArtifactFile("config.pbtxt", 1, "Z".repeat(64))))
         assertFailsWith<IllegalArgumentException> { badHash.validate() }
-    }
-
-    @Test
-    fun indexResolvesExplicitAndDefaultVersionsWithoutGuessing() {
-        val bytes = ArtifactFixture(dir).index("1.0.0" to false, "2.0.0" to true)
-        val index = ModelArtifacts.parseIndex(bytes)
-        assertEquals("2.0.0", index.resolveVersion("tiny", null))
-        assertEquals("1.0.0", index.resolveVersion("tiny", "1.0.0"))
-        val error = assertFailsWith<IllegalArgumentException> { index.resolveVersion("missing", null) }
-        assertTrue("not in the model-store index" in error.message!!)
-    }
-
-    @Test
-    fun indexRejectsAmbiguousDefaultsAndBadIds() {
-        val ambiguous =
-            ModelIndex(
-                models =
-                    listOf(
-                        ModelIndexEntry("tiny", listOf(ModelIndexVersion("1", true), ModelIndexVersion("2", true))),
-                    ),
-            )
-        assertFailsWith<IllegalArgumentException> { ambiguous.resolveVersion("tiny", null) }
-        val unsafe = ModelIndex(models = listOf(ModelIndexEntry("../x", listOf(ModelIndexVersion("1", true)))))
-        assertFailsWith<IllegalArgumentException> { unsafe.validate() }
     }
 
     @Test

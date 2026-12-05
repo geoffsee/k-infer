@@ -4,6 +4,8 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ## Unreleased
 
+- Discover models from paginated S3 bucket listings in the model picker and models API. Published artifacts support version selection, and raw snapshots appear for discovery.
+
 ### Added
 
 - Local `code-quality` Toolchain plugin: pinned, checksum-verified ktlint and detekt wired into `./kotlin check`, plus `./kotlin do format`. The Python runner handles Kover with a 70% aggregate JVM line-coverage gate. No baseline or CI integration. See [code quality](docs/code-quality.md).
