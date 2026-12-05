@@ -32,6 +32,8 @@ class NativePipelineTest {
             "libjnijavacpp.so" to BinaryInfo(listOf("libc.so.6"), listOf("\$ORIGIN"), baseline = "2.17"),
             "libtritonserver.so" to BinaryInfo(rpaths = listOf("\$ORIGIN"), baseline = "2.17"),
             "libjnitritonserver.so" to BinaryInfo(listOf("libtritonserver.so", "libjnijavacpp.so"), listOf("\$ORIGIN"), baseline = "2.17"),
+            "libllama.so.1" to BinaryInfo(rpaths = listOf("\$ORIGIN"), baseline = "2.17"),
+            "libtriton_libllama.so" to BinaryInfo(listOf("libllama.so.1"), listOf("\$ORIGIN/../../lib"), baseline = "2.17"),
             "libtriton_cuda.so" to BinaryInfo(listOf("libtritonserver.so"), listOf("\$ORIGIN:\$ORIGIN/../../lib"), baseline = "2.17"),
             "k-infer-probe" to BinaryInfo(listOf("libcuda.so.1"), listOf("\$ORIGIN:\$ORIGIN/../lib"), baseline = "2.17"),
         )
@@ -53,10 +55,10 @@ class NativePipelineTest {
         }
     }
 
-    private fun linuxArtifacts(): JsonArray {
+    private fun linuxArtifacts(extraLibraries: List<String> = emptyList()): JsonArray {
         val license = pinned("LICENSE-triton", "licenses/triton-LICENSE")
         return JsonArray(
-            listOf("libjnijavacpp.so", "libtritonserver.so", "libjnitritonserver.so").map {
+            (listOf("libjnijavacpp.so", "libtritonserver.so", "libjnitritonserver.so") + extraLibraries).map {
                 pinned(it, "lib/$it").with(
                     "component" to JsonPrimitive(it),
                     "version" to JsonPrimitive("1"),
@@ -67,8 +69,11 @@ class NativePipelineTest {
         )
     }
 
-    private fun preparePackage(lockSha256: String? = null) {
-        fixture.writeLock(lockJson(linux = platformConfig("2.39", linuxArtifacts())))
+    private fun preparePackage(
+        lockSha256: String? = null,
+        extraLibraries: List<String> = emptyList(),
+    ) {
+        fixture.writeLock(lockJson(linux = platformConfig("2.39", linuxArtifacts(extraLibraries))))
         fixture.write("repo/LICENSE", "Apache")
         fixture.write("compile/stage/backends/cuda/libtriton_cuda.so")
         fixture.write("compile/stage/bin/k-infer-probe")
@@ -105,6 +110,18 @@ class NativePipelineTest {
             }
         assertTrue("already exists" in again.message.orEmpty())
         Files.list(output).use { assertEquals(listOf(bundle), it.toList()) }
+    }
+
+    @Test
+    fun packagesLibllamaBackendWhenItsRuntimeIsPinned() {
+        preparePackage(extraLibraries = listOf("libllama.so.1"))
+        val plugin = "backends/libllama/libtriton_libllama.so"
+        fixture.write("compile/stage/$plugin")
+        val output = root.resolve("bundles")
+        host.packageBundle(NativeJob(root.resolve("repo"), fixture.lockPath, inputs, output, LINUX_CUDA), buildOutput)
+        val manifest = verifyBundle(output.resolve(LINUX_CUDA), LINUX_CUDA, release = false)
+        val paths = manifest.arr("files").map { it.jsonObject.str("path") }
+        assertTrue(plugin in paths && "lib/libllama.so.1" in paths)
     }
 
     @Test

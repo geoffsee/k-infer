@@ -56,7 +56,7 @@ fun NativeHost.packageBundle(
     try {
         val context = PackContext(bundle, inputs, target)
         copyArtifacts(context, config.arr("artifacts"))
-        copyFirstParty(context, repo, buildOutput, evidencePath)
+        copyFirstParty(context, repo, buildOutput, evidencePath, config)
         context.components +=
             component(
                 JsonPrimitive("k-infer-backend"),
@@ -114,9 +114,12 @@ private fun copyFirstParty(
     repo: Path,
     buildOutput: Path,
     evidencePath: Path,
+    config: JsonObject,
 ) {
     val backend = backendOf(context.target)
-    for (relative in listOf("backends/$backend/libtriton_$backend.so", "bin/k-infer-probe")) {
+    val paths = mutableListOf("backends/$backend/libtriton_$backend.so", "bin/k-infer-probe")
+    if (context.target == LINUX_CUDA && config.includesLibllama()) paths += "backends/libllama/libtriton_libllama.so"
+    for (relative in paths) {
         val destination = context.bundle.resolve(relative)
         Files.createDirectories(destination.parent)
         Files.copy(buildOutput.resolve("stage").resolve(relative), destination, StandardCopyOption.REPLACE_EXISTING)
