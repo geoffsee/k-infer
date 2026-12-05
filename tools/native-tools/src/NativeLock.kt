@@ -54,3 +54,6 @@ fun compareVersions(
 
 /** The first maximal version; ties keep the earliest value. */
 internal fun maxVersion(values: List<String>): String = values.reduce { best, next -> if (compareVersions(next, best) > 0) next else best }
+
+internal fun JsonObject.includesLibllama(): Boolean =
+    arr("artifacts").any { it.asObject("artifact")["destination"].stringOrNull() == "lib/libllama.so.1" }

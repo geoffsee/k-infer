@@ -102,6 +102,7 @@ private fun cmakeConfigure(
         args += listOf("-DCMAKE_OSX_ARCHITECTURES=arm64", "-DCMAKE_OSX_DEPLOYMENT_TARGET=${config.str("minimumOs")}")
     } else {
         args += "-DCMAKE_CUDA_ARCHITECTURES=121"
+        args += "-DK_INFER_LIBLLAMA=${if (config.includesLibllama()) "ON" else "OFF"}"
     }
     val prefixes = config.arr("cmakePrefixes").map { inputPath(job.inputs, it.stringOrNull()).toString() }
     if (prefixes.isNotEmpty()) args += "-DCMAKE_PREFIX_PATH=${prefixes.joinToString(";")}"

@@ -48,7 +48,8 @@ class S3ModelArtifactStoreTest {
                     val continuation = if (second) "" else "<NextContinuationToken>next</NextContinuationToken>"
                     (
                         "<ListBucketResult><IsTruncated>${!second}</IsTruncated>$continuation" +
-                            keys.joinToString("") { "<Contents><Key>$it</Key></Contents>" } + "</ListBucketResult>"
+                            keys.joinToString("") { "<Contents><Key>$it</Key><Size>${objects[it]?.size ?: 0}</Size></Contents>" } +
+                            "</ListBucketResult>"
                     ).encodeToByteArray()
                 } else {
                     objects[key]
@@ -102,6 +103,62 @@ class S3ModelArtifactStoreTest {
                 assertEquals(fixture.files.getValue(manifest.files.first().path), Files.readString(destination))
             }
         }
+    }
+
+    @Test
+    fun originalShardedSnapshotDownloadsOnlyReferencedWeightsAndReusesCacheOffline() {
+        val prefix = "models/merged/revision/"
+        objects[prefix + "config.json"] = """{"model_type":"lfm2_moe","dtype":"bfloat16"}""".encodeToByteArray()
+        objects[prefix + "tokenizer.json"] = "{}".encodeToByteArray()
+        objects[prefix + "model.safetensors.index.json"] =
+            """{"weight_map":{"w1":"first.safetensors","w2":"last.safetensors"}}""".encodeToByteArray()
+        listOf("first.safetensors", "last.safetensors", "adapter/adapter_model.safetensors").forEach {
+            objects[prefix + it] = it.encodeToByteArray()
+        }
+        val cache = ModelCache(Files.createTempDirectory("raw-cache"))
+        val repo = Files.createTempDirectory("raw-repo")
+        val provisioner = ModelProvisioner(config(), cache)
+        S3ModelArtifactStore(config()).use { store ->
+            val models = kotlinx.coroutines.runBlocking { store.listModels() }
+            assertTrue(models.single { it.id == "merged" }.loadable)
+        }
+        val loaded = requireNotNull(provisioner.provision(repo, "merged", "revision", true))
+        val files = loaded.repository.resolve("merged")
+        assertTrue("cuda" in Files.readString(files.resolve("config.pbtxt")))
+        assertEquals("last.safetensors", Files.readString(files.resolve("1/last.safetensors")))
+        assertTrue(Files.notExists(files.resolve("1/adapter")))
+        objects.clear()
+        assertEquals(loaded, provisioner.provision(repo, "merged", "revision", false))
+    }
+
+    @Test
+    fun flatModelOptSnapshotKeepsTheBucketIdInTheCache() {
+        val prefix = "models/flat/"
+        objects[prefix + "config.json"] =
+            """{"model_type":"lfm2_moe","quantization_config":{"quant_algo":"NVFP4"}}""".encodeToByteArray()
+        objects[prefix + "tokenizer.json"] = "{}".encodeToByteArray()
+        objects[prefix + "model.safetensors"] = byteArrayOf(1, 2, 3)
+        val repo = Files.createTempDirectory("repo")
+        val cache = ModelCache(Files.createTempDirectory("raw-cache"))
+        val provisioner = ModelProvisioner(config(), cache)
+        val loaded = provisioner.provision(repo, "flat", null, true)
+        assertEquals("flat", cache.list().single().ref)
+        objects.clear()
+        assertEquals(loaded, provisioner.provision(repo, "flat", null, false))
+    }
+
+    @Test
+    fun rawSnapshotRejectsTraversalInShardIndexBeforeFetchingWeights() {
+        val prefix = "models/raw/"
+        objects[prefix + "config.json"] = """{"model_type":"lfm2_moe","dtype":"bfloat16"}""".encodeToByteArray()
+        objects[prefix + "model.safetensors.index.json"] = """{"weight_map":{"w":"../bad.safetensors"}}""".encodeToByteArray()
+        val cache = ModelCache(Files.createTempDirectory("raw-cache"))
+        val error =
+            assertFailsWith<IllegalArgumentException> {
+                ModelProvisioner(config(), cache).provision(Files.createTempDirectory("repo"), "raw", null, true)
+            }
+        assertTrue("shard list" in error.message.orEmpty())
+        assertTrue(cache.list().isEmpty())
     }
 
     @Test

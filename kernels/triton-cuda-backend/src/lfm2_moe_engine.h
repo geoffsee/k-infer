@@ -72,7 +72,7 @@ struct InferenceMetrics {
   double output_tokens_per_sec = 0.0;
 };
 
-/** LFM2 MoE (hybrid short-conv + GQA attention, sigmoid top-k experts) with ModelOpt NVFP4 weights. */
+/** LFM2 MoE (hybrid short-conv + GQA attention, sigmoid top-k experts) with BF16 or ModelOpt NVFP4 weights. */
 class Lfm2MoeEngine {
  public:
   Lfm2MoeEngine();

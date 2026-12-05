@@ -58,3 +58,12 @@ install(TARGETS triton_cuda
 add_executable(k-infer-probe ../native-probe/cuda.cc)
 target_link_libraries(k-infer-probe PRIVATE ${CMAKE_DL_LIBS})
 install(TARGETS k-infer-probe RUNTIME DESTINATION bin)
+
+option(K_INFER_LIBLLAMA "Build the libllama backend from the verified SDK" OFF)
+if(K_INFER_LIBLLAMA)
+  set(LLAMA_INCLUDE_DIR "${TRITON_HOME}/include")
+  set(GGML_INCLUDE_DIR "${TRITON_HOME}/include")
+  set(LLAMA_LIBRARY "${TRITON_HOME}/lib/libllama.so.1")
+  add_subdirectory(../triton-libllama-backend libllama)
+  install(TARGETS triton_libllama LIBRARY DESTINATION backends/libllama)
+endif()

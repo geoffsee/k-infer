@@ -16,6 +16,7 @@
 #include <nlohmann/json.hpp>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace triton::backend::cuda {
@@ -149,7 +150,7 @@ __global__ void KFp4GemvMoe(
          N, n, threadIdx.x & 31);
 }
 
-__global__ void KBf16Gemv(
+__device__ __forceinline__ void Bf16Rows(
     const uint16_t* __restrict__ w, const float* __restrict__ x, int M, int K, float* __restrict__ y,
     int N) {
   const int n = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
@@ -184,6 +185,17 @@ __global__ void KBf16Gemv(
       if (lane == 0 && m0 + mi < M) y[size_t(m0 + mi) * N + n] = r;
     }
   }
+}
+
+__global__ void KBf16Gemv(const uint16_t* w, const float* x, int M, int K, float* y, int N) {
+  Bf16Rows(w, x, M, K, y, N);
+}
+
+__global__ void KBf16GemvMoe(ExpertTable tab, const int* experts, const float* x, int x_div,
+                             int K, float* y, int N) {
+  const int slot = blockIdx.y;
+  const auto* w = reinterpret_cast<const uint16_t*>(tab.w[experts[slot]]);
+  Bf16Rows(w, x + size_t(slot / x_div) * K, 1, K, y + size_t(slot) * N, N);
 }
 
 __global__ void KEmbed(const int* __restrict__ tok, const uint16_t* __restrict__ table, float* x, int H) {
@@ -396,7 +408,7 @@ struct MappedFile {
 
 }  // namespace
 
-struct Fp4Linear {
+struct LinearWeights {
   const uint8_t* w = nullptr;
   const uint8_t* s = nullptr;
   float s2 = 1.0f;
@@ -407,13 +419,13 @@ struct LayerWeights {
   const uint16_t* operator_norm = nullptr;
   const uint16_t* ffn_norm = nullptr;
   bool attention = false;
-  Fp4Linear in_proj, conv_out;
+  LinearWeights in_proj, conv_out;
   const uint16_t* conv_w = nullptr;
-  Fp4Linear q, k, v, o;
+  LinearWeights q, k, v, o;
   const uint16_t* q_ln = nullptr;
   const uint16_t* k_ln = nullptr;
   bool dense = false;
-  Fp4Linear w1, w2, w3;
+  LinearWeights w1, w2, w3;
   const uint16_t* gate = nullptr;
   const float* expert_bias = nullptr;
   ExpertTable e_w1{}, e_w2{}, e_w3{};
@@ -426,6 +438,7 @@ struct Lfm2MoeEngine::Impl {
   std::vector<std::unique_ptr<MappedFile>> files;
   std::unordered_map<std::string, TensorRef> tensors;
   uint8_t* arena = nullptr;
+  bool bf16 = false;
   size_t arena_used = 0, arena_size = 0;
   std::vector<void*> allocations;
   std::vector<LayerWeights> layers;
@@ -464,8 +477,11 @@ struct Lfm2MoeEngine::Impl {
 
   const uint8_t* Upload(const TensorRef& t) {
     arena_used = (arena_used + 255) & ~size_t(255);
+    if (arena_used > arena_size || t.bytes > arena_size - arena_used)
+      throw std::runtime_error("Weight arena exhausted");
     uint8_t* dst = arena + arena_used;
-    cudaMemcpy(dst, t.host, t.bytes, cudaMemcpyHostToDevice);
+    const auto result = cudaMemcpy(dst, t.host, t.bytes, cudaMemcpyHostToDevice);
+    if (result != cudaSuccess) throw std::runtime_error(cudaGetErrorString(result));
     arena_used += t.bytes;
     return dst;
   }
@@ -476,11 +492,11 @@ struct Lfm2MoeEngine::Impl {
     return *out != nullptr;
   }
 
-  bool Bf16(const std::string& name, const uint16_t** out, std::string* err) {
+  bool Bf16(const std::string& name, size_t elements, const uint16_t** out, std::string* err) {
     const TensorRef* t = nullptr;
     if (!Need(name, &t, err)) return false;
-    if (t->dtype != "BF16") {
-      if (err) *err = name + " is " + t->dtype + ", expected BF16";
+    if (t->dtype != "BF16" || t->bytes != elements * sizeof(uint16_t)) {
+      if (err) *err = "Unexpected BF16 tensor type or size: " + name;
       return false;
     }
     *out = reinterpret_cast<const uint16_t*>(Upload(*t));
@@ -493,9 +509,26 @@ struct Lfm2MoeEngine::Impl {
     return v;
   }
 
-  bool Fp4(const std::string& base, Fp4Linear* out, std::string* err) {
+  bool LoadLinear(const std::string& base, int n, int k, LinearWeights* out, std::string* err) {
     const TensorRef *w = nullptr, *s = nullptr, *s2 = nullptr;
-    if (!Need(base + ".weight", &w, err) || !Need(base + ".weight_scale", &s, err) ||
+    if (!Need(base + ".weight", &w, err)) return false;
+    if (n <= 0 || k <= 0 || w->shape.size() != 2 || w->shape[0] != n ||
+        w->shape[1] != (bf16 ? k : k / 2)) {
+      if (err) *err = "Unexpected projection dimensions: " + base;
+      return false;
+    }
+    if (bf16) {
+      if (w->dtype != "BF16" || k % 8 ||
+          w->bytes != size_t(w->shape[0]) * w->shape[1] * sizeof(uint16_t)) {
+        if (err) *err = "Invalid BF16 projection: " + base;
+        return false;
+      }
+      out->n = int(w->shape[0]);
+      out->k = int(w->shape[1]);
+      out->w = Upload(*w);
+      return true;
+    }
+    if (!Need(base + ".weight_scale", &s, err) ||
         !Need(base + ".weight_scale_2", &s2, err))
       return false;
     if (w->dtype != "U8" || s->dtype != "F8_E4M3" || s2->dtype != "F32" || w->shape.size() != 2) {
@@ -504,7 +537,8 @@ struct Lfm2MoeEngine::Impl {
     }
     out->n = int(w->shape[0]);
     out->k = int(w->shape[1] * 2);
-    if (out->k % 16 != 0 || s->shape[1] * 16 != out->k) {
+    if (out->k % 16 != 0 || s->shape.size() != 2 || s->shape[0] != n || s->shape[1] != k / 16 ||
+        w->bytes != size_t(n) * k / 2 || s->bytes != size_t(n) * k / 16 || s2->bytes != sizeof(float)) {
       if (err) *err = base + " has unexpected NVFP4 scale shape";
       return false;
     }
@@ -520,7 +554,7 @@ Lfm2MoeEngine::~Lfm2MoeEngine() = default;
 
 std::string Lfm2MoeEngine::device_name() const { return impl_->device; }
 
-bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t max_seq_override) {
+bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t max_seq_override) try {
   auto t_start = Clock::now();
   auto& I = *impl_;
 
@@ -552,8 +586,10 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
     return false;
   }
   const auto qcfg = cfg.value("quantization_config", nlohmann::json::object());
-  if (qcfg.value("quant_algo", "") != "NVFP4" && qcfg.value("quant_method", "") != "modelopt") {
-    if (err) *err = "CUDA backend requires a ModelOpt NVFP4 checkpoint";
+  I.bf16 = qcfg.empty() && cfg.value("dtype", cfg.value("torch_dtype", "")) == "bfloat16";
+  config_.quant_bits = load_metrics_.quant_bits = I.bf16 ? 16 : 4;
+  if (!I.bf16 && qcfg.value("quant_algo", "") != "NVFP4") {
+    if (err) *err = "CUDA backend supports BF16 and ModelOpt NVFP4 checkpoints";
     return false;
   }
   config_.hidden_size = cfg.at("hidden_size");
@@ -584,7 +620,10 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
   const int32_t cap = max_seq_override > 0 ? max_seq_override : 4096;
   config_.max_seq_len = std::min({max_pos, cap, 8192});
   for (const auto& t : cfg.at("layer_types")) config_.is_attention.push_back(t.get<std::string>() != "conv");
-  if (int(config_.is_attention.size()) != config_.num_hidden_layers || config_.head_dim() != kHeadDim ||
+  if (config_.num_attention_heads <= 0 || config_.num_key_value_heads <= 0 ||
+      config_.hidden_size % config_.num_attention_heads != 0 ||
+      config_.num_attention_heads % config_.num_key_value_heads || config_.num_experts_per_tok <= 0 ||
+      config_.num_experts_per_tok > config_.num_experts || int(config_.is_attention.size()) != config_.num_hidden_layers || config_.head_dim() != kHeadDim ||
       config_.conv_kernel != 3 || config_.num_experts > kMaxExperts || cfg.value("conv_bias", false)) {
     if (err) *err = "Unsupported lfm2_moe geometry (needs head_dim 64, conv kernel 3, no conv bias)";
     return false;
@@ -635,7 +674,11 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
       return false;
     }
     struct stat st{};
-    fstat(fd, &st);
+    if (fstat(fd, &st) != 0 || st.st_size < 8) {
+      close(fd);
+      if (err) *err = "Invalid safetensors shard: " + name;
+      return false;
+    }
     auto mf = std::make_unique<MappedFile>();
     mf->size = size_t(st.st_size);
     mf->base = mmap(nullptr, mf->size, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -648,6 +691,7 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
     const auto* bytes = static_cast<const uint8_t*>(mf->base);
     uint64_t hlen = 0;
     std::memcpy(&hlen, bytes, 8);
+    if (hlen > mf->size - 8) throw std::runtime_error("Truncated safetensors header: " + name);
     auto header = nlohmann::json::parse(bytes + 8, bytes + 8 + hlen);
     const uint8_t* data = bytes + 8 + hlen;
     for (auto& [key, val] : header.items()) {
@@ -656,6 +700,8 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
       t.dtype = val.at("dtype");
       t.shape = val.at("shape").get<std::vector<int64_t>>();
       const auto offs = val.at("data_offsets").get<std::vector<uint64_t>>();
+      if (offs.size() != 2 || offs[0] > offs[1] || offs[1] > mf->size - 8 - hlen)
+        throw std::runtime_error("Invalid safetensors offsets: " + key);
       t.host = data + offs[0];
       t.bytes = size_t(offs[1] - offs[0]);
       I.tensors.emplace(key, std::move(t));
@@ -677,8 +723,8 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
   load_metrics_.weight_bytes = I.arena_size;
 
   const int H = config_.hidden_size, E = config_.num_experts;
-  if (!I.Bf16("model.embed_tokens.weight", &I.embed, err)) return false;
-  if (!I.Bf16("model.embedding_norm.weight", &I.final_norm, err)) return false;
+  if (!I.Bf16("model.embed_tokens.weight", size_t(config_.vocab_size) * H, &I.embed, err)) return false;
+  if (!I.Bf16("model.embedding_norm.weight", H, &I.final_norm, err)) return false;
   if (I.Find("lm_head.weight")) {
     if (err) *err = "Untied lm_head is not supported";
     return false;
@@ -689,29 +735,31 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
     const std::string p = "model.layers." + std::to_string(l) + ".";
     L.attention = config_.is_attention[size_t(l)];
     L.dense = l < config_.num_dense_layers;
-    if (!I.Bf16(p + "operator_norm.weight", &L.operator_norm, err) ||
-        !I.Bf16(p + "ffn_norm.weight", &L.ffn_norm, err))
+    if (!I.Bf16(p + "operator_norm.weight", H, &L.operator_norm, err) ||
+        !I.Bf16(p + "ffn_norm.weight", H, &L.ffn_norm, err))
       return false;
     if (L.attention) {
-      if (!I.Fp4(p + "self_attn.q_proj", &L.q, err) || !I.Fp4(p + "self_attn.k_proj", &L.k, err) ||
-          !I.Fp4(p + "self_attn.v_proj", &L.v, err) || !I.Fp4(p + "self_attn.out_proj", &L.o, err) ||
-          !I.Bf16(p + "self_attn.q_layernorm.weight", &L.q_ln, err) ||
-          !I.Bf16(p + "self_attn.k_layernorm.weight", &L.k_ln, err))
+      if (!I.LoadLinear(p + "self_attn.q_proj", H, H, &L.q, err) || !I.LoadLinear(p + "self_attn.k_proj", config_.kv_dim(), H, &L.k, err) ||
+          !I.LoadLinear(p + "self_attn.v_proj", config_.kv_dim(), H, &L.v, err) || !I.LoadLinear(p + "self_attn.out_proj", H, H, &L.o, err) ||
+          !I.Bf16(p + "self_attn.q_layernorm.weight", kHeadDim, &L.q_ln, err) ||
+          !I.Bf16(p + "self_attn.k_layernorm.weight", kHeadDim, &L.k_ln, err))
         return false;
     } else {
-      if (!I.Fp4(p + "conv.in_proj", &L.in_proj, err) || !I.Fp4(p + "conv.out_proj", &L.conv_out, err) ||
-          !I.Bf16(p + "conv.conv.weight", &L.conv_w, err))
+      if (!I.LoadLinear(p + "conv.in_proj", 3 * H, H, &L.in_proj, err) || !I.LoadLinear(p + "conv.out_proj", H, H, &L.conv_out, err) ||
+          !I.Bf16(p + "conv.conv.weight", size_t(3) * H, &L.conv_w, err))
         return false;
     }
     if (L.dense) {
-      if (!I.Fp4(p + "feed_forward.w1", &L.w1, err) || !I.Fp4(p + "feed_forward.w2", &L.w2, err) ||
-          !I.Fp4(p + "feed_forward.w3", &L.w3, err))
+      if (!I.LoadLinear(p + "feed_forward.w1", config_.intermediate_size, H, &L.w1, err) || !I.LoadLinear(p + "feed_forward.w2", H, config_.intermediate_size, &L.w2, err) ||
+          !I.LoadLinear(p + "feed_forward.w3", config_.intermediate_size, H, &L.w3, err))
         return false;
     } else {
-      if (!I.Bf16(p + "feed_forward.gate.weight", &L.gate, err)) return false;
+      if (!I.Bf16(p + "feed_forward.gate.weight", size_t(E) * H, &L.gate, err)) return false;
       if (config_.use_expert_bias) {
         const TensorRef* b = nullptr;
         if (!I.Need(p + "feed_forward.expert_bias", &b, err)) return false;
+        if (b->dtype != "F32" || b->bytes != size_t(E) * sizeof(float))
+          throw std::runtime_error("Unexpected expert bias: " + p);
         L.expert_bias = reinterpret_cast<const float*>(I.Upload(*b));
       }
       std::vector<const uint8_t*> hw[3], hs[3];
@@ -719,8 +767,10 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
       const char* names[3] = {"w1", "w2", "w3"};
       for (int e = 0; e < E; ++e) {
         for (int j = 0; j < 3; ++j) {
-          Fp4Linear lin;
-          if (!I.Fp4(p + "feed_forward.experts." + std::to_string(e) + "." + names[j], &lin, err)) return false;
+          LinearWeights lin;
+          const int im = config_.moe_intermediate_size;
+          if (!I.LoadLinear(p + "feed_forward.experts." + std::to_string(e) + "." + names[j],
+                            j == 1 ? H : im, j == 1 ? im : H, &lin, err)) return false;
           hw[j].push_back(lin.w);
           hs[j].push_back(lin.s);
           hs2[j].push_back(lin.s2);
@@ -782,6 +832,9 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
   load_metrics_.kv_activation_alloc_ms = ElapsedMs(t0, Clock::now());
   load_metrics_.engine_total_ms = ElapsedMs(t_start, Clock::now());
   return true;
+} catch (const std::exception& ex) {
+  if (err) *err = ex.what();
+  return false;
 }
 
 void Lfm2MoeEngine::ResetState() {
@@ -797,8 +850,17 @@ bool Lfm2MoeEngine::Forward(const int32_t* tokens, int32_t M, int32_t pos0, int 
   const int qd = config_.q_dim(), kvd = config_.kv_dim();
   cudaStream_t st = I.stream;
   auto rows_grid = [](int n) { return dim3((n + 7) / 8); };
-  auto fp4 = [&](const Fp4Linear& lin, const float* x, int m, float* y) {
+  auto linear = [&](const LinearWeights& lin, const float* x, int m, float* y) {
+    if (I.bf16) {
+      KBf16Gemv<<<rows_grid(lin.n), 256, 0, st>>>(reinterpret_cast<const uint16_t*>(lin.w), x, m, lin.k, y, lin.n);
+      return;
+    }
     KFp4Gemv<<<rows_grid(lin.n), 256, 0, st>>>(lin.w, lin.s, lin.s2, x, m, lin.k, y, lin.n);
+  };
+  auto expert = [&](ExpertTable table, const float* x, int divisor, int k, float* y, int n, int slots) {
+    dim3 grid((n + 7) / 8, slots);
+    if (I.bf16) KBf16GemvMoe<<<grid, 256, 0, st>>>(table, I.slot_e, x, divisor, k, y, n);
+    else KFp4GemvMoe<<<grid, 256, 0, st>>>(table, I.slot_e, x, divisor, k, y, n);
   };
   auto blocks = [](int n) { return (n + 255) / 256; };
 
@@ -807,9 +869,9 @@ bool Lfm2MoeEngine::Forward(const int32_t* tokens, int32_t M, int32_t pos0, int 
   for (auto& L : I.layers) {
     KRmsNorm<<<M, 256, 0, st>>>(I.x, L.operator_norm, I.xn, H, config_.norm_eps);
     if (L.attention) {
-      fp4(L.q, I.xn, M, I.q);
-      fp4(L.k, I.xn, M, I.k);
-      fp4(L.v, I.xn, M, I.v);
+      linear(L.q, I.xn, M, I.q);
+      linear(L.k, I.xn, M, I.k);
+      linear(L.v, I.xn, M, I.v);
       KHeadNormRope<<<M * heads, 32, 0, st>>>(I.q, L.q_ln, heads, pos0, I.inv_freq, config_.norm_eps);
       KHeadNormRope<<<M * kvh, 32, 0, st>>>(I.k, L.k_ln, kvh, pos0, I.inv_freq, config_.norm_eps);
       CUDA_TRY(cudaMemcpyAsync(L.kc + size_t(pos0) * kvd, I.k, sizeof(float) * M * kvd, cudaMemcpyDeviceToDevice, st));
@@ -817,30 +879,30 @@ bool Lfm2MoeEngine::Forward(const int32_t* tokens, int32_t M, int32_t pos0, int 
       const size_t smem = sizeof(float) * size_t(pos0 + M);
       KAttention<<<dim3(M, heads), 128, smem, st>>>(I.q, L.kc, L.vc, I.att, pos0, heads, kvh,
                                                    1.0f / std::sqrt(float(kHeadDim)));
-      fp4(L.o, I.att, M, I.proj);
+      linear(L.o, I.att, M, I.proj);
     } else {
-      fp4(L.in_proj, I.xn, M, I.big1);
+      linear(L.in_proj, I.xn, M, I.big1);
       KShortConv<<<blocks(H), 256, 0, st>>>(I.big1, L.conv_w, L.conv_state, I.big2, M, H);
-      fp4(L.conv_out, I.big2, M, I.proj);
+      linear(L.conv_out, I.big2, M, I.proj);
     }
     KAdd<<<blocks(M * H), 256, 0, st>>>(I.x, I.proj, M * H);
     KRmsNorm<<<M, 256, 0, st>>>(I.x, L.ffn_norm, I.xn, H, config_.norm_eps);
     if (L.dense) {
-      fp4(L.w1, I.xn, M, I.big1);
-      fp4(L.w3, I.xn, M, I.big2);
+      linear(L.w1, I.xn, M, I.big1);
+      linear(L.w3, I.xn, M, I.big2);
       const int n = M * L.w1.n;
       KSwiGlu<<<blocks(n), 256, 0, st>>>(I.big1, I.big2, I.big3, n);
-      fp4(L.w2, I.big3, M, I.proj);
+      linear(L.w2, I.big3, M, I.proj);
       KAdd<<<blocks(M * H), 256, 0, st>>>(I.x, I.proj, M * H);
     } else {
       const int S = M * K, Im = config_.moe_intermediate_size;
       KBf16Gemv<<<rows_grid(E), 256, 0, st>>>(L.gate, I.xn, M, H, I.router, E);
       KRoute<<<(M + 63) / 64, 64, 0, st>>>(I.router, L.expert_bias, M, E, K, config_.norm_topk_prob,
                                           config_.routed_scaling_factor, I.slot_e, I.slot_w);
-      KFp4GemvMoe<<<dim3((Im + 7) / 8, S), 256, 0, st>>>(L.e_w1, I.slot_e, I.xn, K, H, I.big1, Im);
-      KFp4GemvMoe<<<dim3((Im + 7) / 8, S), 256, 0, st>>>(L.e_w3, I.slot_e, I.xn, K, H, I.big2, Im);
+      expert(L.e_w1, I.xn, K, H, I.big1, Im, S);
+      expert(L.e_w3, I.xn, K, H, I.big2, Im, S);
       KSwiGlu<<<blocks(S * Im), 256, 0, st>>>(I.big1, I.big2, I.big3, S * Im);
-      KFp4GemvMoe<<<dim3((H + 7) / 8, S), 256, 0, st>>>(L.e_w2, I.slot_e, I.big3, 1, Im, I.down, H);
+      expert(L.e_w2, I.big3, 1, Im, I.down, H, S);
       KMoeCombine<<<dim3(blocks(H), M), 256, 0, st>>>(I.x, I.down, I.slot_w, K, H);
     }
   }

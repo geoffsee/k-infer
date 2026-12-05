@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "lfm2_moe_engine.h"
+#include "triton_io.h"
 #include "triton/core/tritonbackend.h"
 #include "triton/core/tritonserver.h"
 
@@ -15,13 +16,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-#define RETURN_IF_ERR(X)             \
-  do {                               \
-    TRITONSERVER_Error* err__ = (X); \
-    if (err__ != nullptr) {          \
-      return err__;                  \
-    }                                \
-  } while (false)
+using namespace kinfer::triton_io;
 
 enum class TaskKind { Chat, Embed, Image };
 
@@ -43,177 +38,6 @@ struct InstanceState {
   float default_temperature = 0.2f;
   std::shared_ptr<triton::backend::cuda::Lfm2MoeEngine> llm;
 };
-
-bool IsOutputRequested(TRITONBACKEND_Request* request, const char* target_name) {
-  uint32_t count = 0;
-  TRITONSERVER_Error* err = TRITONBACKEND_RequestOutputCount(request, &count);
-  if (err != nullptr) {
-    TRITONSERVER_ErrorDelete(err);
-    return false;
-  }
-  for (uint32_t i = 0; i < count; ++i) {
-    const char* name = nullptr;
-    err = TRITONBACKEND_RequestOutputName(request, i, &name);
-    if (err != nullptr) {
-      TRITONSERVER_ErrorDelete(err);
-      continue;
-    }
-    if (name != nullptr && std::strcmp(name, target_name) == 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-TRITONSERVER_Error* WriteTritonBytesOutput(
-    TRITONBACKEND_Response* response, const char* output_name, const std::string& payload) {
-  const int64_t out_shape[1] = {1};
-  TRITONBACKEND_Output* output = nullptr;
-  RETURN_IF_ERR(TRITONBACKEND_ResponseOutput(
-      response, &output, output_name, TRITONSERVER_TYPE_BYTES, out_shape, 1));
-
-  uint32_t str_len = static_cast<uint32_t>(payload.size());
-  uint64_t total_bytes = sizeof(uint32_t) + str_len;
-  void* out_buffer = nullptr;
-  TRITONSERVER_MemoryType out_mem_type = TRITONSERVER_MEMORY_CPU;
-  int64_t out_mem_id = 0;
-  RETURN_IF_ERR(
-      TRITONBACKEND_OutputBuffer(output, &out_buffer, total_bytes, &out_mem_type, &out_mem_id));
-
-  if (out_buffer != nullptr) {
-    std::memcpy(out_buffer, &str_len, sizeof(uint32_t));
-    if (str_len > 0) {
-      std::memcpy(
-          static_cast<uint8_t*>(out_buffer) + sizeof(uint32_t), payload.data(), str_len);
-    }
-  }
-  return nullptr;
-}
-
-TRITONSERVER_Error* WriteTritonFp32Vector(
-    TRITONBACKEND_Response* response, const char* output_name, const std::vector<float>& values) {
-  const int64_t out_shape[1] = {static_cast<int64_t>(values.size())};
-  TRITONBACKEND_Output* output = nullptr;
-  RETURN_IF_ERR(TRITONBACKEND_ResponseOutput(
-      response, &output, output_name, TRITONSERVER_TYPE_FP32, out_shape, 1));
-
-  uint64_t total_bytes = values.size() * sizeof(float);
-  void* out_buffer = nullptr;
-  TRITONSERVER_MemoryType out_mem_type = TRITONSERVER_MEMORY_CPU;
-  int64_t out_mem_id = 0;
-  RETURN_IF_ERR(
-      TRITONBACKEND_OutputBuffer(output, &out_buffer, total_bytes, &out_mem_type, &out_mem_id));
-  if (out_buffer != nullptr && total_bytes > 0) {
-    std::memcpy(out_buffer, values.data(), total_bytes);
-  }
-  return nullptr;
-}
-
-bool ReadTritonStringInput(
-    TRITONBACKEND_Request* request, const char* input_name, std::string* out,
-    std::string* err_msg) {
-  TRITONBACKEND_Input* input = nullptr;
-  TRITONSERVER_Error* err = TRITONBACKEND_RequestInput(request, input_name, &input);
-  if (err != nullptr) {
-    TRITONSERVER_ErrorDelete(err);
-    return false;
-  }
-
-  TRITONSERVER_DataType dtype;
-  const int64_t* shape = nullptr;
-  uint32_t dims_count = 0;
-  uint64_t byte_size = 0;
-  uint32_t buffer_count = 0;
-  err = TRITONBACKEND_InputProperties(
-      input, nullptr, &dtype, &shape, &dims_count, &byte_size, &buffer_count);
-  if (err != nullptr) {
-    if (err_msg) *err_msg = TRITONSERVER_ErrorMessage(err);
-    TRITONSERVER_ErrorDelete(err);
-    return false;
-  }
-
-  std::vector<uint8_t> contiguous(byte_size);
-  size_t offset = 0;
-  for (uint32_t b = 0; b < buffer_count; ++b) {
-    const void* buf = nullptr;
-    uint64_t buf_bytes = 0;
-    TRITONSERVER_MemoryType mem_type = TRITONSERVER_MEMORY_CPU;
-    int64_t mem_id = 0;
-    err = TRITONBACKEND_InputBuffer(input, b, &buf, &buf_bytes, &mem_type, &mem_id);
-    if (err != nullptr) {
-      if (err_msg) *err_msg = TRITONSERVER_ErrorMessage(err);
-      TRITONSERVER_ErrorDelete(err);
-      return false;
-    }
-    if (buf != nullptr && buf_bytes > 0) {
-      std::memcpy(contiguous.data() + offset, buf, buf_bytes);
-      offset += buf_bytes;
-    }
-  }
-
-  if (dtype == TRITONSERVER_TYPE_BYTES) {
-    if (contiguous.size() < sizeof(uint32_t)) {
-      out->clear();
-      return true;
-    }
-    uint32_t str_len = 0;
-    std::memcpy(&str_len, contiguous.data(), sizeof(uint32_t));
-    if (sizeof(uint32_t) + str_len > contiguous.size()) {
-      str_len = static_cast<uint32_t>(contiguous.size() - sizeof(uint32_t));
-    }
-    out->assign(reinterpret_cast<const char*>(contiguous.data() + sizeof(uint32_t)), str_len);
-    return true;
-  }
-
-  out->assign(reinterpret_cast<const char*>(contiguous.data()), contiguous.size());
-  return true;
-}
-
-template <typename T>
-bool ReadOptionalScalarInput(
-    TRITONBACKEND_Request* request, const char* input_name, T* value_out) {
-  uint32_t input_count = 0;
-  TRITONSERVER_Error* err = TRITONBACKEND_RequestInputCount(request, &input_count);
-  if (err != nullptr) {
-    TRITONSERVER_ErrorDelete(err);
-    return false;
-  }
-  bool exists = false;
-  for (uint32_t i = 0; i < input_count; ++i) {
-    const char* name = nullptr;
-    err = TRITONBACKEND_RequestInputName(request, i, &name);
-    if (err != nullptr) {
-      TRITONSERVER_ErrorDelete(err);
-      continue;
-    }
-    if (name != nullptr && std::strcmp(name, input_name) == 0) {
-      exists = true;
-      break;
-    }
-  }
-  if (!exists) return false;
-
-  TRITONBACKEND_Input* input = nullptr;
-  err = TRITONBACKEND_RequestInput(request, input_name, &input);
-  if (err != nullptr) {
-    TRITONSERVER_ErrorDelete(err);
-    return false;
-  }
-  const void* buf = nullptr;
-  uint64_t buf_bytes = 0;
-  TRITONSERVER_MemoryType mem_type = TRITONSERVER_MEMORY_CPU;
-  int64_t mem_id = 0;
-  err = TRITONBACKEND_InputBuffer(input, 0, &buf, &buf_bytes, &mem_type, &mem_id);
-  if (err != nullptr) {
-    TRITONSERVER_ErrorDelete(err);
-    return false;
-  }
-  if (buf != nullptr && buf_bytes >= sizeof(T)) {
-    std::memcpy(value_out, buf, sizeof(T));
-    return true;
-  }
-  return false;
-}
 
 std::string BuildMetricsJson(
     const triton::backend::cuda::Lfm2MoeEngine& engine,
@@ -518,10 +342,14 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceExecute(
     }
 
     int32_t max_tokens = inst_state->default_max_tokens;
-    ReadOptionalScalarInput<int32_t>(request, "MAX_TOKENS", &max_tokens);
-
     float temperature = inst_state->default_temperature;
-    ReadOptionalScalarInput<float>(request, "TEMPERATURE", &temperature);
+    auto* input_error = ReadOptionalScalarInput(request, "MAX_TOKENS", &max_tokens);
+    if (!input_error) input_error = ReadOptionalScalarInput(request, "TEMPERATURE", &temperature);
+    if (input_error) {
+      fail(TRITONSERVER_ERROR_INVALID_ARG, TRITONSERVER_ErrorMessage(input_error));
+      TRITONSERVER_ErrorDelete(input_error);
+      continue;
+    }
 
     std::string reply_text;
     std::string gen_err;

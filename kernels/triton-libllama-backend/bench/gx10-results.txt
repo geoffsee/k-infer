@@ -1,0 +1,19 @@
+load_tensors: offloaded 25/25 layers to GPU
+READY_MS 2678.75
+MAP libggml-cuda.so.1.2.0
+MAP libllama.so.1.1.1
+MAP libtriton_libllama.so
+MAP libtritonserver.so
+REJECTED 0 positive MAX_TOKENS
+REJECTED 4096 exceed context
+ANSWER Tokyo
+RUN 0 1 1883.730 {"inference":{"decode_ms":1862.385619,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":2138.861177268761,"output_tokens_per_sec":68.19210731888711,"prefill_gpu_ms":18.701541,"prompt_tokens":40,"total_ms":1882.166112,"ttft_ms":19.775933},"load":{"engine_total_ms":1578.83081}}
+RUN 0 2 1883.470 {"inference":{"decode_ms":1862.321333,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":2138.947071219986,"output_tokens_per_sec":68.19446126164307,"prefill_gpu_ms":18.70079,"prompt_tokens":40,"total_ms":1882.088371,"ttft_ms":19.762798},"load":{"engine_total_ms":1578.83081}}
+RUN 0 3 1886.173 {"inference":{"decode_ms":1864.889653,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":2124.525560246685,"output_tokens_per_sec":68.1005440701,"prefill_gpu_ms":18.827733,"prompt_tokens":40,"total_ms":1884.784387,"ttft_ms":19.889646},"load":{"engine_total_ms":1578.83081}}
+RUN 0 4 1884.953 {"inference":{"decode_ms":1863.772159,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":2136.444566340476,"output_tokens_per_sec":68.14137628718596,"prefill_gpu_ms":18.722695,"prompt_tokens":40,"total_ms":1883.545006,"ttft_ms":19.768863},"load":{"engine_total_ms":1578.83081}}
+RUN 0 5 1883.570 {"inference":{"decode_ms":1862.883189,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":2154.159401764084,"output_tokens_per_sec":68.17389343030891,"prefill_gpu_ms":18.568728,"prompt_tokens":40,"total_ms":1882.467863,"ttft_ms":19.579714},"load":{"engine_total_ms":1578.83081}}
+RUN 50 1 1916.073 {"inference":{"decode_ms":1872.444284,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":11990.752144643904,"output_tokens_per_sec":67.82578316760213,"prefill_gpu_ms":40.864826,"prompt_tokens":490,"total_ms":1914.646782,"ttft_ms":42.197106},"load":{"engine_total_ms":1578.83081}}
+RUN 50 2 1916.299 {"inference":{"decode_ms":1872.697502,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":11999.528149166576,"output_tokens_per_sec":67.81661206060603,"prefill_gpu_ms":40.834939,"prompt_tokens":490,"total_ms":1914.827984,"ttft_ms":42.125746},"load":{"engine_total_ms":1578.83081}}
+RUN 50 3 1922.431 {"inference":{"decode_ms":1877.024196,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":11419.467017118457,"output_tokens_per_sec":67.66028923369296,"prefill_gpu_ms":42.909183,"prompt_tokens":490,"total_ms":1921.259738,"ttft_ms":44.230406},"load":{"engine_total_ms":1578.83081}}
+RUN 50 4 1916.438 {"inference":{"decode_ms":1873.052015,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":12054.495965360202,"output_tokens_per_sec":67.80377639432507,"prefill_gpu_ms":40.648734,"prompt_tokens":490,"total_ms":1915.058868,"ttft_ms":42.001877},"load":{"engine_total_ms":1578.83081}}
+RUN 50 5 1920.443 {"inference":{"decode_ms":1873.98945,"decode_steps":127,"generated_tokens":128,"input_tokens_per_sec":11332.334993165792,"output_tokens_per_sec":67.76985857631162,"prefill_gpu_ms":43.239103,"prompt_tokens":490,"total_ms":1918.596976,"ttft_ms":44.602342},"load":{"engine_total_ms":1578.83081}}

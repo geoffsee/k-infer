@@ -36,11 +36,12 @@ import java.util.concurrent.TimeUnit
 internal fun checkTriton(
     err: TRITONSERVER_Error?,
     op: String,
+    ownsError: Boolean = true,
 ) {
     if (err != null && !err.isNull) {
         val msg = TRITONSERVER_ErrorMessage(err) ?: "unknown error"
         val code = TRITONSERVER_ErrorCodeString(err) ?: "ERROR"
-        TRITONSERVER_ErrorDelete(err)
+        if (ownsError) TRITONSERVER_ErrorDelete(err)
         error("Triton $op failed [$code]: $msg")
     }
 }
@@ -179,7 +180,8 @@ internal class TritonCall(
         val response = responseFuture.get(timeoutSeconds, TimeUnit.SECONDS)
         val roundTripMs = tritonElapsedMs(startedAtNanos)
         try {
-            checkTriton(TRITONSERVER_InferenceResponseError(response), "InferenceResponseError$label")
+            // The response owns this error until InferenceResponseDelete.
+            checkTriton(TRITONSERVER_InferenceResponseError(response), "InferenceResponseError$label", ownsError = false)
             return TritonOutputs(readOutputs(response), roundTripMs)
         } finally {
             TRITONSERVER_InferenceResponseDelete(response)?.let { TRITONSERVER_ErrorDelete(it) }

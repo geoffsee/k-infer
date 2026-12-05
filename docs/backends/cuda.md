@@ -42,7 +42,7 @@ CMake accepts only architecture 121 for this variant. Runtime probes reject miss
 
 ## Models and startup
 
-Only compatible `model_type: "lfm2_moe"` ModelOpt NVFP4 checkpoints are supported. See [models](../models.md) for layout and geometry restrictions.
+Only compatible `model_type: "lfm2_moe"` BF16 or ModelOpt NVFP4 checkpoints are supported. See [models](../models.md) for layout and geometry restrictions.
 
 Use the shared chat tensor contract with `backend: "cuda"` in `config.pbtxt`:
 Embed a complete Linux bundle or select one with `TRITON_RUNTIME_DIR`; `/opt/tritonserver` is not searched implicitly.
@@ -61,3 +61,9 @@ No Kotlin/JNI transport change is needed when switching between installed Metal 
 Chat and embeddings use the LFM2 MoE engine. Image tasks return unsupported. For reasoning checkpoints, allow enough output tokens to reach the visible answer.
 
 See [benchmarks](../benchmarks.md) and [troubleshooting](../troubleshooting.md).
+
+## LFM3 GGUF chat
+
+A Linux CUDA bundle can include the in-process `libllama` backend alongside `cuda`. Add the llama and ggml headers and `lib/libllama.so.1` to the verified SDK and pin the runtime libraries in the native dependency lock. A lock containing `lib/libllama.so.1` enables the backend during compilation and packaging. The packager verifies and relocates the shared libraries with the rest of the dependency closure.
+
+Publish a k-infer model artifact with `backend: "libllama"` in its Triton configuration and a GGUF at `1/model.gguf`. A chat completion naming the published model resolves and caches the artifact through the model store. The GX10 has been tested with LFM3-1.7B BF16.

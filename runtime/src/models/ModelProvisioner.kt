@@ -71,32 +71,49 @@ class ModelProvisioner(
         version: String?,
         progress: DownloadProgress,
     ): ProvisionedModel {
-        val resolved =
-            version ?: runBlocking {
-                val matches = remote.listModels().filter { it.id == name && !it.snapshot }
-                require(matches.isNotEmpty()) { "No published artifact for `$name` in the configured bucket prefix" }
-                require(matches.size == 1) { "Multiple versions of `$name` are available; select a version explicitly" }
-                requireNotNull(matches.single().version)
-            }
-        cache.find(name, resolved)?.let {
-            if (version == null) cache.recordDefault(name, resolved)
-            return it.provisioned()
+        val matches = runBlocking { remote.versions(name) }.filter { version == null || it.version == version }
+        require(matches.size <= 1) { "Multiple versions of `$name` are available; select a version explicitly" }
+        val selected = matches.singleOrNull()
+        if (selected?.snapshot == true) {
+            val entry =
+                cache.loadSnapshot(selected) {
+                    runBlocking {
+                        remote.snapshot(
+                            selected,
+                            cache,
+                            { bytes -> progress.start(name, selected.version, bytes) },
+                            progress::addBytes,
+                        )
+                    }
+                }
+            if (version == null && selected.version != null) cache.recordDefault(name, entry.manifest.version)
+            return entry.provisioned()
         }
+        val resolved = version ?: requireNotNull(selected?.version) { "No published artifact or compatible snapshot for `$name`" }
+        val entry = publishedArtifact(remote, name, resolved, progress)
+        if (version == null) cache.recordDefault(name, resolved)
+        return entry.provisioned()
+    }
+
+    private fun publishedArtifact(
+        remote: ModelArtifactStore,
+        name: String,
+        resolved: String,
+        progress: DownloadProgress,
+    ): ModelCache.Entry {
+        cache.find(name, resolved)?.let { return it }
         val bytes = runBlocking { remote.manifest(name, resolved) }
         val manifest = ModelArtifacts.parseManifest(bytes)
         require(manifest.modelId == name && manifest.version == resolved) {
             "Model artifact identity mismatch: expected $name@$resolved, got ${manifest.modelId}@${manifest.version}"
         }
         progress.start(name, resolved, manifest.totalBytes)
-        val entry =
-            cache.materialize(bytes) { file, destination ->
-                progress.checkCancelled()
-                runBlocking {
-                    remote.download(name, resolved, file, destination, progress::addBytes)
-                }
+        return cache.materialize(bytes) { file, destination ->
+            progress.checkCancelled()
+            runBlocking {
+                remote.download(name, resolved, file, destination, progress::addBytes)
             }
-        if (version == null) cache.recordDefault(name, resolved)
-        return entry.provisioned()
+        }
     }
 
     private fun ModelCache.Entry.provisioned() = ProvisionedModel(repository, manifest.modelId, manifest.version, manifestHash)
@@ -117,11 +134,12 @@ private class DownloadProgress(
 
     fun start(
         name: String,
-        version: String,
+        version: String?,
         bytes: Long,
     ) {
         total = bytes
-        label = "Downloading `$name@$version` (${ModelWeightInventory.formatBytes(total)})…"
+        val ref = version?.let { "$name@$it" } ?: name
+        label = "Downloading `$ref` (${ModelWeightInventory.formatBytes(total)})…"
         onProgress(TritonLoadUpdate("resolve", label, DOWNLOAD_INITIAL_PERCENT, totalBytes = total, bytesLoaded = 0L))
     }
 
@@ -132,6 +150,7 @@ private class DownloadProgress(
     fun addBytes(bytes: Long) {
         done += bytes
         checkCancelled()
+        if (total == 0L) return
         val now = System.nanoTime()
         if (now - lastReport > DOWNLOAD_REPORT_INTERVAL_NS || done == total) {
             lastReport = now

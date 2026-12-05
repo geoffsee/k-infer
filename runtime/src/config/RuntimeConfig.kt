@@ -102,7 +102,13 @@ class RuntimeConfig
                     modelRepositoryPath =
                         request.modelRepositoryPath?.trim()?.takeIf { it.isNotEmpty() }
                             ?: current.modelRepositoryPath,
-                    modelVersion = (request.modelVersion ?: current.modelVersion)?.trim()?.takeIf { it.isNotEmpty() },
+                    modelVersion =
+                        (
+                            request.modelVersion
+                                ?: current.modelVersion.takeIf {
+                                    request.modelName.isNullOrBlank() || request.modelName == current.modelName
+                                }
+                        )?.trim()?.takeIf { it.isNotEmpty() },
                 )
             }
             return snapshot()
