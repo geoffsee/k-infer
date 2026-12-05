@@ -1,0 +1,411 @@
+package org.gsio.kinfer.nativetools
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class NativePipelineTest {
+    private val fixture = NativeFixture()
+    private val root = fixture.root
+    private val inputs = root.resolve("inputs")
+    private val buildOutput = root.resolve("compile")
+    private val calls = mutableListOf<List<String>>()
+
+    @AfterTest
+    fun cleanup() = fixture.cleanup()
+
+    private val linuxInfos =
+        mapOf(
+            "libjnijavacpp.so" to BinaryInfo(listOf("libc.so.6"), listOf("\$ORIGIN"), baseline = "2.17"),
+            "libtritonserver.so" to BinaryInfo(rpaths = listOf("\$ORIGIN"), baseline = "2.17"),
+            "libjnitritonserver.so" to BinaryInfo(listOf("libtritonserver.so", "libjnijavacpp.so"), listOf("\$ORIGIN"), baseline = "2.17"),
+            "libtriton_cuda.so" to BinaryInfo(listOf("libtritonserver.so"), listOf("\$ORIGIN:\$ORIGIN/../../lib"), baseline = "2.17"),
+            "k-infer-probe" to BinaryInfo(listOf("libcuda.so.1"), listOf("\$ORIGIN:\$ORIGIN/../lib"), baseline = "2.17"),
+        )
+    private val host =
+        NativeHost(run = {
+            calls += it
+            ""
+        }, inspect = { path, _ -> linuxInfos.getValue(path.fileName.toString()) })
+
+    private fun pinned(
+        relative: String,
+        destination: String,
+    ): JsonObject {
+        val path = fixture.write("inputs/$relative")
+        return buildJsonObject {
+            put("path", relative)
+            put("sha256", digest(path))
+            put("destination", destination)
+        }
+    }
+
+    private fun linuxArtifacts(): JsonArray {
+        val license = pinned("LICENSE-triton", "licenses/triton-LICENSE")
+        return JsonArray(
+            listOf("libjnijavacpp.so", "libtritonserver.so", "libjnitritonserver.so").map {
+                pinned(it, "lib/$it").with(
+                    "component" to JsonPrimitive(it),
+                    "version" to JsonPrimitive("1"),
+                    "provenance" to JsonPrimitive("test"),
+                    "licenses" to JsonArray(listOf(license)),
+                )
+            },
+        )
+    }
+
+    private fun preparePackage(lockSha256: String? = null) {
+        fixture.writeLock(lockJson(linux = platformConfig("2.39", linuxArtifacts())))
+        fixture.write("repo/LICENSE", "Apache")
+        fixture.write("compile/stage/backends/cuda/libtriton_cuda.so")
+        fixture.write("compile/stage/bin/k-infer-probe")
+        val evidence =
+            buildJsonObject {
+                put("platform", LINUX_CUDA)
+                put("lockSha256", lockSha256 ?: digest(fixture.lockPath))
+                put("sourceSha256", "abc")
+            }
+        Files.writeString(buildOutput.resolve("build-evidence.json"), formatJson(evidence))
+    }
+
+    @Test
+    fun packageProducesAVerifiedRelocatedBundle() {
+        preparePackage()
+        val output = root.resolve("bundles")
+        host.packageBundle(NativeJob(root.resolve("repo"), fixture.lockPath, inputs, output, LINUX_CUDA), buildOutput)
+        val bundle = output.resolve(LINUX_CUDA)
+        val manifest = verifyBundle(bundle, LINUX_CUDA, release = false)
+        assertEquals(
+            listOf("lib/libjnijavacpp.so", "lib/libtritonserver.so", "lib/libjnitritonserver.so"),
+            manifest.getValue("loadOrder").jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(4, manifest.getValue("components").jsonArray.size)
+        val rpaths = calls.filter { it[1] == "--set-rpath" }.associate { Path.of(it[3]).fileName.toString() to it[2] }
+        assertEquals("\$ORIGIN:\$ORIGIN/../../lib", rpaths["libtriton_cuda.so"])
+        assertEquals("\$ORIGIN:\$ORIGIN/../lib", rpaths["k-infer-probe"])
+        assertEquals("\$ORIGIN:\$ORIGIN/.", rpaths["libtritonserver.so"])
+        assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(bundle.resolve("bin/k-infer-probe"))))
+        assertTrue(Files.readString(bundle.resolve("manifest.json")).startsWith("{\n  \"components\": ["))
+        val again =
+            assertFailsWith<NativeBundleException> {
+                host.packageBundle(NativeJob(root.resolve("repo"), fixture.lockPath, inputs, output, LINUX_CUDA), buildOutput)
+            }
+        assertTrue("already exists" in again.message.orEmpty())
+        Files.list(output).use { assertEquals(listOf(bundle), it.toList()) }
+    }
+
+    @Test
+    fun packageRejectsMismatchedEvidenceAndMissingRuntimeLibraries() {
+        preparePackage(lockSha256 = "0".repeat(64))
+        val mismatch =
+            assertFailsWith<NativeBundleException> {
+                host.packageBundle(NativeJob(root, fixture.lockPath, inputs, root.resolve("b"), LINUX_CUDA), buildOutput)
+            }
+        assertTrue("lock mismatch" in mismatch.message.orEmpty())
+        fixture.writeLock(lockJson())
+        Files.writeString(
+            buildOutput.resolve("build-evidence.json"),
+            formatJson(
+                buildJsonObject {
+                    put("platform", LINUX_CUDA)
+                    put("lockSha256", digest(fixture.lockPath))
+                },
+            ),
+        )
+        val blocked =
+            assertFailsWith<NativeBundleException> {
+                host.packageBundle(NativeJob(root, fixture.lockPath, inputs, root.resolve("b"), LINUX_CUDA), buildOutput)
+            }
+        assertTrue("Packaging blocked" in blocked.message.orEmpty())
+    }
+
+    @Test
+    fun packageRequiresRedistributionEvidence() {
+        preparePackage()
+        val artifacts = linuxArtifacts().map { (it as JsonObject).with("licenses" to JsonArray(emptyList())) }
+        fixture.writeLock(lockJson(linux = platformConfig("2.39", JsonArray(artifacts))))
+        Files.writeString(
+            buildOutput.resolve("build-evidence.json"),
+            formatJson(
+                buildJsonObject {
+                    put("platform", LINUX_CUDA)
+                    put("lockSha256", digest(fixture.lockPath))
+                },
+            ),
+        )
+        val error =
+            assertFailsWith<NativeBundleException> {
+                host.packageBundle(NativeJob(root.resolve("repo"), fixture.lockPath, inputs, root.resolve("b"), LINUX_CUDA), buildOutput)
+            }
+        assertTrue("redistribution evidence" in error.message.orEmpty())
+        Files.list(root.resolve("b")).use { assertEquals(0, it.count(), "a failed package leaves no staging directory") }
+    }
+
+    @Test
+    fun buildRunsOnlyOnTheMatchingHostWithPinnedInputs() {
+        val mac = HostPlatform("Mac OS X", "aarch64")
+        val wrongHost =
+            assertFailsWith<NativeBundleException> {
+                host.nativeBuild(
+                    NativeJob(root, fixture.lockPath, inputs, root.resolve("o"), LINUX_CUDA),
+                    mac,
+                )
+            }
+        assertTrue("matching Arm64 host" in wrongHost.message.orEmpty())
+        val intel = HostPlatform("Mac OS X", "x86_64")
+        assertFailsWith<NativeBundleException> {
+            host.nativeBuild(NativeJob(root, fixture.lockPath, inputs, root.resolve("o"), MACOS_METAL), intel)
+        }
+        val blocked =
+            assertFailsWith<NativeBundleException> {
+                host.nativeBuild(
+                    NativeJob(root, fixture.lockPath, inputs, root.resolve("o"), MACOS_METAL),
+                    mac,
+                )
+            }
+        assertTrue("Native build blocked" in blocked.message.orEmpty())
+        assertEquals(null, HostPlatform("Windows 11", "aarch64").target)
+    }
+
+    @Test
+    fun buildVerifiesSdkAndToolsThenRecordsEvidence() {
+        fixture.write("inputs/sdk/include/triton.h")
+        fixture.write("kernels/triton-metal-backend/CMakeLists.txt")
+        val tools = buildJsonObject { put("cmake", "3.31") }
+
+        fun lockWith(sdkHash: String) =
+            lockJson(
+                mac =
+                    platformConfig(
+                        "14.0",
+                        extra =
+                            mapOf(
+                                "sdk" to
+                                    buildJsonObject {
+                                        put("path", "sdk")
+                                        put("treeSha256", sdkHash)
+                                    },
+                                "tools" to tools,
+                                "cmakePrefixes" to strings("sdk"),
+                            ),
+                    ),
+            )
+        val mac = HostPlatform("Mac OS X", "aarch64")
+        fixture.writeLock(lockWith("0".repeat(64)))
+        assertFailsWith<NativeBundleException> {
+            host.nativeBuild(
+                NativeJob(root, fixture.lockPath, inputs, root.resolve("o"), MACOS_METAL),
+                mac,
+            )
+        }
+        fixture.writeLock(lockWith(treeHash(inputs.resolve("sdk"))))
+        val versions =
+            NativeHost(run = {
+                calls += it
+                if (it[1] == "--version") "cmake version 3.31.0" else ""
+            })
+        versions.nativeBuild(NativeJob(root, fixture.lockPath, inputs, root.resolve("o"), MACOS_METAL), mac)
+        val configure = calls.first { it.contains("-S") }
+        assertTrue("-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0" in configure)
+        assertTrue("-DCMAKE_PREFIX_PATH=${inputs.resolve("sdk")}" in configure)
+        val evidence = readJsonObject(root.resolve("o/build-evidence.json"))
+        assertEquals(digest(fixture.lockPath), evidence["lockSha256"].stringOrNull())
+        assertEquals(treeHash(root.resolve("kernels")), evidence["sourceSha256"].stringOrNull())
+        val mismatch = NativeHost(run = { "cmake version 4.0" })
+        assertFailsWith<NativeBundleException> {
+            mismatch.nativeBuild(NativeJob(root, fixture.lockPath, inputs, root.resolve("o2"), MACOS_METAL), mac)
+        }
+    }
+
+    @Test
+    fun acquisitionIsOfflineByDefault() {
+        val spec =
+            buildJsonObject {
+                put("path", "missing")
+                put("sha256", "0".repeat(64))
+                put("url", "https://example.invalid/input")
+            }
+        fixture.writeLock(lockJson(mac = platformConfig("14.0", JsonArray(listOf(spec)))))
+        var downloads = 0
+        val error = assertFailsWith<NativeBundleException> { acquire(fixture.lockPath, root, MACOS_METAL) { _, _ -> downloads++ } }
+        assertTrue("allow-download" in error.message.orEmpty())
+        assertEquals(0, downloads)
+    }
+
+    @Test
+    fun acquisitionVerifiesDownloadsAndPresentInputs() {
+        val payload = fixture.write("payload", "bytes")
+        val good =
+            buildJsonObject {
+                put("path", "fetched/input")
+                put("sha256", digest(payload))
+                put("url", "https://example.invalid/input")
+            }
+        fixture.writeLock(lockJson(mac = platformConfig("14.0", JsonArray(listOf(good)))))
+        acquire(
+            fixture.lockPath,
+            inputs,
+            MACOS_METAL,
+            allowDownload = true,
+        ) { _, target -> Files.copy(payload, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+        assertEquals("bytes", Files.readString(inputs.resolve("fetched/input")))
+        acquire(fixture.lockPath, inputs, MACOS_METAL) { _, _ -> error("present inputs are only verified") }
+        Files.writeString(inputs.resolve("fetched/input"), "tampered")
+        assertFailsWith<NativeBundleException> { acquire(fixture.lockPath, inputs, MACOS_METAL) { _, _ -> } }
+        Files.delete(inputs.resolve("fetched/input"))
+        assertFailsWith<NativeBundleException> {
+            acquire(fixture.lockPath, inputs, MACOS_METAL, allowDownload = true) { _, t -> Files.writeString(t, "evil") }
+        }
+        Files.list(inputs.resolve("fetched")).use { assertEquals(0, it.count(), "rejected downloads leave nothing behind") }
+    }
+
+    @Test
+    fun auditRecordsObservationsWithoutApproval() {
+        fixture.write("sdk/lib/libgood.so")
+        fixture.write("sdk/lib/libbad.so.1")
+        fixture.write("sdk/readme.txt")
+        val auditing =
+            NativeHost(run = { "" }, inspect = { path, _ ->
+                if (path.fileName.toString() ==
+                    "libbad.so.1"
+                ) {
+                    throw NativeBundleException("Wrong ELF architecture")
+                } else {
+                    BinaryInfo(baseline = "2.17", symbolVersions = listOf("GLIBCXX_3.4"))
+                }
+            })
+        val jar = root.resolve("sdk/native.jar")
+        org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream(jar.toFile()).use { out ->
+            out.putArchiveEntry(
+                org.apache.commons.compress.archivers.zip
+                    .ZipArchiveEntry("linux/libjar.so"),
+            )
+            out.write("x".toByteArray())
+            out.closeArchiveEntry()
+        }
+        val report = root.resolve("audit/report.json")
+        auditing.audit(listOf(root.resolve("sdk")), LINUX_CUDA, report)
+        val observations = readJsonObject(report).getValue("observations").jsonArray.map { it.jsonObject }
+        assertEquals(listOf("libbad.so.1", "libgood.so", "native.jar", "native.jar"), observations.map { it["input"].stringOrNull() })
+        assertEquals("Wrong ELF architecture", observations[0]["error"].stringOrNull())
+        assertEquals("linux/libjar.so", observations[3]["entry"].stringOrNull())
+        assertEquals("false", readJsonObject(report)["releaseApproved"].toString())
+    }
+
+    private fun devInputs() {
+        fixture.write("repo/native/dependencies.lock.json", formatJson(lockJson()))
+        fixture.write("inputs/sdk/include/triton.h")
+        fixture.write("inputs/LICENSE")
+        fixture.write("inputs/lib/libtritonserver.dylib")
+        fixture.write("inputs/search/libprotobuf.dylib")
+        val config =
+            buildJsonObject {
+                put("sdk", "sdk")
+                put("tools", buildJsonObject { put("cmake", "3.31") })
+                put("searchDirs", strings("search"))
+                put(
+                    "artifacts",
+                    JsonArray(
+                        listOf(
+                            buildJsonObject {
+                                put("component", "triton")
+                                put("version", "2.71")
+                                put("provenance", "local")
+                                put("path", "lib/libtritonserver.dylib")
+                                put("destination", "lib/libtritonserver.dylib")
+                                put(
+                                    "licenses",
+                                    JsonArray(
+                                        listOf(
+                                            buildJsonObject {
+                                                put("path", "LICENSE")
+                                                put("destination", "licenses/triton-LICENSE")
+                                            },
+                                        ),
+                                    ),
+                                )
+                            },
+                        ),
+                    ),
+                )
+            }
+        fixture.write("inputs/devlock-inputs.json", formatJson(config))
+    }
+
+    @Test
+    fun devlockWritesAnUnapprovedObservedLock() {
+        devInputs()
+        val observing = NativeHost(run = { "" }, inspect = { _, _ -> BinaryInfo(listOf("/usr/lib/libSystem.B.dylib"), baseline = "15.0") })
+        val output = root.resolve("dev.lock.json")
+        observing.devlock(root.resolve("repo"), inputs, output, MACOS_METAL)
+        val lock = readLock(output)
+        assertEquals("false", lock["approved"].toString())
+        val mac =
+            lock
+                .getValue("platforms")
+                .jsonObject
+                .getValue(MACOS_METAL)
+                .jsonObject
+        assertEquals("15.0", mac["minimumOs"].stringOrNull())
+        assertEquals("false", mac["releaseApproved"].toString())
+        assertEquals(treeHash(inputs.resolve("sdk")), mac.getValue("sdk").jsonObject["treeSha256"].stringOrNull())
+        assertEquals(1, mac.getValue("artifacts").jsonArray.size)
+        assertTrue(
+            mac
+                .getValue("blockers")
+                .jsonArray
+                .last()
+                .jsonPrimitive.content
+                .startsWith("Development inputs only"),
+        )
+    }
+
+    @Test
+    fun devlockRequiresLicenseEvidenceForDiscoveredDependencies() {
+        devInputs()
+        val observing =
+            NativeHost(run = { "" }, inspect = { path, _ ->
+                if (path.fileName.toString() ==
+                    "libtritonserver.dylib"
+                ) {
+                    BinaryInfo(listOf("@rpath/libprotobuf.dylib"), baseline = "14.0")
+                } else {
+                    BinaryInfo(baseline = "14.0")
+                }
+            })
+        val error =
+            assertFailsWith<NativeBundleException> {
+                observing.devlock(
+                    root.resolve("repo"),
+                    inputs,
+                    root.resolve("dev.json"),
+                    MACOS_METAL,
+                )
+            }
+        assertTrue("No license/notice evidence found for @rpath/libprotobuf.dylib" in error.message.orEmpty())
+        val unresolved = NativeHost(run = { "" }, inspect = { _, _ -> BinaryInfo(listOf("@rpath/libmissing.dylib"), baseline = "14.0") })
+        val missing =
+            assertFailsWith<NativeBundleException> {
+                unresolved.devlock(
+                    root.resolve("repo"),
+                    inputs,
+                    root.resolve("dev.json"),
+                    MACOS_METAL,
+                )
+            }
+        assertTrue("add its directory to searchDirs" in missing.message.orEmpty())
+    }
+}

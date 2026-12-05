@@ -23,6 +23,7 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Changed
 
+- Replaced all repository Python tooling with Kotlin: `tools/native-tools` implements the native pipeline, which the `native-distribution` plugin now calls in-process, and the `tools/dev-tools` CLI (`./kotlin run -m dev-tools -- …`) provides the native commands, the Kover coverage gate, the model-store end-to-end check, and integration-test JSON checks. Python is no longer required.
 - Refactored the chat runtime, server routes, desktop app, and shared Compose UI into smaller units for the quality checks without changing APIs used by the server. `ModelLoadGateScreen` now takes `GateActions`; the platform classes are `PlatformJvm`/`PlatformWasmJs`. The OpenAI model properties are camelCase, and their JSON field names are unchanged.
 - Desktop registers one server shutdown hook per composition instead of adding one on every recomposition.
 

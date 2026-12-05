@@ -37,7 +37,8 @@ The desktop app can launch the Ktor server as a separate JVM child. Triton is em
 | `kernels/triton-cuda-backend` | LFM2 MoE CUDA engine and Triton CUDA adapter |
 | `plugins/native-distribution` | Separate build/package tasks and generated-resource assembly |
 | `native/dependencies.lock.json` | Pinned native inputs, ABI baselines, license evidence, release gates |
-| `scripts/native_bundle.py` | Offline build, recursive closure packaging, relocation, audit, acquisition gates |
+| `tools/native-tools` | Offline build, recursive closure packaging, relocation, audit, acquisition gates |
+| `tools/dev-tools` | Developer CLI: native pipeline, Kover coverage gate, model-store e2e, API checks |
 
 ## Runtime domains
 

@@ -1,0 +1,56 @@
+package org.gsio.kinfer.nativetools
+
+import kotlinx.serialization.json.JsonObject
+import java.nio.file.Path
+
+private val LOCK_VERSION = Regex("[A-Za-z0-9._-]+")
+
+// Narrow allowlist of macOS-provided libraries that ship in the OS dyld shared cache.
+private val MAC_EXTERNAL =
+    setOf(
+        "/usr/lib/libSystem.B.dylib",
+        "/usr/lib/libc++.1.dylib",
+        "/usr/lib/libobjc.A.dylib",
+        "/usr/lib/libc++abi.dylib",
+        "/usr/lib/libz.1.dylib",
+    )
+private val MAC_FRAMEWORKS = setOf("Metal", "Foundation", "CoreFoundation", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers")
+private val LINUX_EXTERNAL =
+    setOf("libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "ld-linux-aarch64.so.1", "libcuda.so.1")
+
+fun readLock(path: Path): JsonObject {
+    val lock = readJsonObject(path)
+    val platforms = lock["platforms"] as? JsonObject
+    if (lock["schema"]?.toString() != "1" || platforms?.keys != PLATFORMS.toSet()) fail("Invalid native dependency lock")
+    for (key in listOf("tritonVersion", "javacppVersion", "bundleVersion")) {
+        val value = lock[key].stringOrNull()
+        if (value.isNullOrEmpty() || !LOCK_VERSION.matches(value)) fail("Invalid $key")
+    }
+    return lock
+}
+
+/** Whether [name] is host-provided and therefore never bundled. */
+fun external(
+    name: String,
+    target: String,
+): Boolean =
+    if (target == LINUX_CUDA) {
+        name in LINUX_EXTERNAL
+    } else {
+        name in MAC_EXTERNAL ||
+            MAC_FRAMEWORKS.any { name == "/System/Library/Frameworks/$it.framework/Versions/A/$it" } ||
+            MAC_FRAMEWORKS.any { name == "/System/Library/Frameworks/$it.framework/Versions/C/$it" }
+    }
+
+/** Compares dotted numeric versions component by component; a longer version wins a shared prefix. */
+fun compareVersions(
+    a: String,
+    b: String,
+): Int {
+    val left = a.split(".").map(String::toInt)
+    val right = b.split(".").map(String::toInt)
+    return left.zip(right).map { (l, r) -> l.compareTo(r) }.firstOrNull { it != 0 } ?: left.size.compareTo(right.size)
+}
+
+/** The first maximal version; ties keep the earliest value. */
+internal fun maxVersion(values: List<String>): String = values.reduce { best, next -> if (compareVersions(next, best) > 0) next else best }

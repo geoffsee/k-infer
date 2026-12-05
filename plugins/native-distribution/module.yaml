@@ -4,6 +4,9 @@ pluginInfo:
   id: native-distribution
   settingsClass: org.gsio.kinfer.nativebuild.Settings
 
+dependencies:
+  - //tools/native-tools
+
 settings:
   jvm:
     jdk:

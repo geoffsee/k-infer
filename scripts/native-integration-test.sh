@@ -21,6 +21,12 @@ if curl -fsS -m 2 "http://127.0.0.1:$PORT/health" > /dev/null 2>&1; then
   echo "Port $PORT is already serving; stop that process before running this acceptance check."; exit 1
 fi
 
+# Build the JSON checker before HOME is redirected, so the wrapper keeps using its normal caches.
+"$ROOT/kotlin" package -m dev-tools -f executable-jar > /dev/null
+DEV_TOOLS="$ROOT/build/tasks/_dev-tools_executableJarJvm/dev-tools-jvm-executable.jar"
+[ -f "$DEV_TOOLS" ] || { echo "No dev-tools jar at $DEV_TOOLS"; exit 1; }
+api_check() { java -jar "$DEV_TOOLS" api-check "$@"; }
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/k-infer-native-it.XXXXXX")"
 cleanup() { [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -119,24 +125,13 @@ for _ in $(seq 1 150); do
   sleep 2
 done
 grep -q '"state":"ready"' "$WORK/health.json" || { echo "Server did not become ready:"; cat "$WORK/health.json"; tail -30 "$WORK/server.log"; exit 1; }
-python3 - "$WORK/health.json" <<'PY'
-import json, sys
-h = json.load(open(sys.argv[1]))
-assert h["serverReady"] and h["modelReady"], f"server/model not ready: {h}"
-print("health:", h["mode"], "triton", h["tritonApiVersion"], "model", h["modelName"], "load", h["modelLoad"]["state"])
-PY
+api_check health "$WORK/health.json" || { cat "$WORK/health.json"; exit 1; }
 curl -fsS "http://127.0.0.1:$PORT/v1/models" > "$WORK/models.json"
-python3 -c 'import json,sys;print("models:",[m["id"] for m in json.load(open(sys.argv[1]))["data"]])' "$WORK/models.json"
+api_check models "$WORK/models.json"
 curl -fsS -X POST "http://127.0.0.1:$PORT/v1/chat/completions" -H 'Content-Type: application/json' \
   -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word ready.\"}],\"max_tokens\":8}" \
   > "$WORK/chat.json"
-python3 - "$WORK/chat.json" <<'PY'
-import json, sys
-body = json.load(open(sys.argv[1]))
-content = body["choices"][0]["message"]["content"]
-assert content.strip(), f"empty completion: {body}"
-print("completion:", content.strip()[:60])
-PY
+api_check chat "$WORK/chat.json" || { cat "$WORK/chat.json"; exit 1; }
 grep -E "Started Triton Server" "$WORK/server.log" | tail -1
 
 echo
