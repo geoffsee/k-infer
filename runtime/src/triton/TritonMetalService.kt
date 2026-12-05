@@ -36,6 +36,9 @@ import org.slf4j.LoggerFactory
 import java.nio.file.Path
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 private const val TRITON_DEFAULT_MAX_TOKENS = 96
 
@@ -276,26 +279,38 @@ class TritonMetalService(
         report("model_ready", "Model `$modelName` loaded; awaiting warmup…", TRITON_PERCENT_WARMUP)
     }
 
-    fun status(): TritonMetalStatus {
-        val srvReady = BooleanArray(1)
-        checkTriton(TRITONSERVER_ServerIsReady(server, srvReady), "ServerIsReady")
-        val mdlReady = BooleanArray(1)
-        val err = TRITONSERVER_ServerModelIsReady(server, modelName, -1L, mdlReady)
-        if (err != null) {
-            TRITONSERVER_ErrorDelete(err)
-            mdlReady[0] = false
+    private val lifetime = ReentrantReadWriteLock()
+    private var closed = false
+
+    private fun <T> withServer(operation: () -> T): T =
+        lifetime.read {
+            check(!closed) { "The selected Triton service has closed" }
+            operation()
         }
-        return TritonMetalStatus(
-            apiVersion = apiVersion,
-            serverReady = srvReady[0],
-            modelName = modelName,
-            modelReady = mdlReady[0],
-            modelRepositoryPath = modelRepositoryPath.toAbsolutePath().toString(),
-            backendDirectoryPath = backendDirectoryPath.toAbsolutePath().toString(),
-            jniLoaderMs = jniLoaderMs,
-            tritonServerNewMs = tritonServerNewMs,
-        )
-    }
+
+    private suspend fun <T> infer(operation: () -> T): T = withContext(Dispatchers.IO) { withServer(operation) }
+
+    fun status(): TritonMetalStatus =
+        withServer {
+            val srvReady = BooleanArray(1)
+            checkTriton(TRITONSERVER_ServerIsReady(server, srvReady), "ServerIsReady")
+            val mdlReady = BooleanArray(1)
+            val err = TRITONSERVER_ServerModelIsReady(server, modelName, -1L, mdlReady)
+            if (err != null) {
+                TRITONSERVER_ErrorDelete(err)
+                mdlReady[0] = false
+            }
+            TritonMetalStatus(
+                apiVersion = apiVersion,
+                serverReady = srvReady[0],
+                modelName = modelName,
+                modelReady = mdlReady[0],
+                modelRepositoryPath = modelRepositoryPath.toAbsolutePath().toString(),
+                backendDirectoryPath = backendDirectoryPath.toAbsolutePath().toString(),
+                jniLoaderMs = jniLoaderMs,
+                tritonServerNewMs = tritonServerNewMs,
+            )
+        }
 
     suspend fun generate(
         promptOrChatMl: String,
@@ -309,7 +324,7 @@ class TritonMetalService(
         temperature: Float = 0.0f,
         includeMetrics: Boolean = true,
     ): TritonGenerationResult =
-        withContext(Dispatchers.IO) {
+        infer {
             val started = System.nanoTime()
             val request = calls.newRequest(modelName, "")
             val outputs =
@@ -339,7 +354,7 @@ class TritonMetalService(
     suspend fun embed(texts: List<String>): List<FloatArray> = embedWithMetrics(texts).embeddings
 
     suspend fun embedWithMetrics(texts: List<String>): TritonEmbedResult =
-        withContext(Dispatchers.IO) {
+        infer {
             require(texts.isNotEmpty()) { "embed texts must not be empty" }
             val embeddings = ArrayList<FloatArray>(texts.size)
             var totalMs = 0.0
@@ -385,7 +400,7 @@ class TritonMetalService(
         seed: Long = 0L,
         inferModelName: String? = null,
     ): TritonImageResult =
-        withContext(Dispatchers.IO) {
+        infer {
             val targetModel = inferModelName?.takeIf { it.isNotBlank() } ?: modelName
             val started = System.nanoTime()
             val request = calls.newRequest(targetModel, "(image)")
@@ -414,11 +429,15 @@ class TritonMetalService(
         }
 
     override fun close() {
-        TRITONSERVER_ResponseAllocatorDelete(allocator)?.let { TRITONSERVER_ErrorDelete(it) }
-        TRITONSERVER_ServerDelete(server)?.let { TRITONSERVER_ErrorDelete(it) }
-        allocFn.close()
-        releaseFn.close()
-        requestReleaseFn.close()
+        lifetime.write {
+            if (closed) return
+            closed = true
+            TRITONSERVER_ServerDelete(server)?.let { TRITONSERVER_ErrorDelete(it) }
+            TRITONSERVER_ResponseAllocatorDelete(allocator)?.let { TRITONSERVER_ErrorDelete(it) }
+            allocFn.close()
+            releaseFn.close()
+            requestReleaseFn.close()
+        }
     }
 
     companion object {

@@ -621,6 +621,7 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
   config_.max_seq_len = std::min({max_pos, cap, 8192});
   for (const auto& t : cfg.at("layer_types")) config_.is_attention.push_back(t.get<std::string>() != "conv");
   if (config_.num_attention_heads <= 0 || config_.num_key_value_heads <= 0 ||
+      config_.hidden_size % config_.num_attention_heads != 0 ||
       config_.num_attention_heads % config_.num_key_value_heads || config_.num_experts_per_tok <= 0 ||
       config_.num_experts_per_tok > config_.num_experts || int(config_.is_attention.size()) != config_.num_hidden_layers || config_.head_dim() != kHeadDim ||
       config_.conv_kernel != 3 || config_.num_experts > kMaxExperts || cfg.value("conv_bias", false)) {
