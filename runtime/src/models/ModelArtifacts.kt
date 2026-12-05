@@ -42,6 +42,7 @@ data class StoredModel(
     val id: String,
     val version: String?,
     val snapshot: Boolean = false,
+    val loadable: Boolean = false,
 ) {
     val ref: String get() = version?.let { "$id@$it" } ?: id
 }
@@ -129,6 +130,15 @@ internal class VerifyingOutputStream(
 /** Remote artifact source. Knows nothing about credentials resolution, caching, or Triton. */
 interface ModelArtifactStore : AutoCloseable {
     suspend fun listModels(): List<StoredModel>
+
+    suspend fun versions(modelId: String): List<StoredModel> = listModels().filter { it.id == modelId }
+
+    suspend fun snapshot(
+        model: StoredModel,
+        cache: ModelCache,
+        onSize: (Long) -> Unit,
+        onBytes: (Long) -> Unit,
+    ): ModelCache.Entry = error("Snapshot loading is unavailable for this store")
 
     suspend fun manifest(
         modelId: String,

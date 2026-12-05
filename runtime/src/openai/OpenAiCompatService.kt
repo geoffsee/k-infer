@@ -57,7 +57,18 @@ class OpenAiCompatService(
             }
         val stored =
             runBlocking { chat.listStoredModels() }.map { model ->
-                OpenAiModel(id = model.ref, created = now, capability = if (model.snapshot) "snapshot" else "unknown")
+                OpenAiModel(
+                    id = model.ref,
+                    created = now,
+                    capability =
+                        if (model.loadable) {
+                            "chat"
+                        } else if (model.snapshot) {
+                            "snapshot"
+                        } else {
+                            "unknown"
+                        },
+                )
             }
         return OpenAiModelList(data = (discovered + stored + extras).distinctBy { it.id })
     }
@@ -97,7 +108,7 @@ class OpenAiCompatService(
                 ),
             )
 
-            val result = chat.generateFromMessages(messages, maxTokens, temperature)
+            val result = chat.generateFromMessages(messages, maxTokens, temperature, model)
             for (piece in chunkText(result.reply)) {
                 emit(
                     encodeChunk(
@@ -147,7 +158,7 @@ class OpenAiCompatService(
 
         val maxTokens = request.maxOutputTokens ?: DEFAULT_MAX_TOKENS
         val temperature = (request.temperature ?: DEFAULT_TEMPERATURE).toFloat()
-        val result = chat.generateFromMessages(messages, maxTokens, temperature)
+        val result = chat.generateFromMessages(messages, maxTokens, temperature, model)
         val id = "resp_${UUID.randomUUID().toString().replace("-", "").take(RESPONSE_ID_LENGTH)}"
         val created = System.currentTimeMillis() / MILLIS_PER_SECOND
         val promptTokens = result.metrics?.promptTokens ?: estimateResponseTokens(messages.joinToString(" ") { it.second })
@@ -313,7 +324,7 @@ private fun ChatService.resolveChatModel(requested: String?): String {
     val snap = config.snapshot()
     val metal = metalOrNull()?.modelName
     return requested?.takeIf { it.isNotBlank() }
-        ?: snap.modelName.takeIf { it.isNotBlank() }
+        ?: snap.modelName.takeIf { it.isNotBlank() }?.let { name -> snap.modelVersion?.let { "$name@$it" } ?: name }
         ?: metal
         ?: "echo"
 }

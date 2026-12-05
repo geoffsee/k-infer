@@ -2,7 +2,7 @@
 
 `ModelStoreConfig` configures an AWS SDK for Kotlin S3 client for S3-compatible storage, including AIStor, and selects how that client authenticates. The runtime can discover and materialize versioned model artifacts from the store into a verified local cache; Triton then loads the materialized local files and never sees the store, credentials, or remote origin.
 
-There is no background synchronization and no download at startup. Weights transfer only when a model load is explicitly requested through `/settings` (or the equivalent app operation).
+There is no background synchronization and no download at startup. Selecting a model in the app, posting to `/settings`, or naming it in a local chat completion fetches missing weights on demand.
 
 ## Configure
 
@@ -54,6 +54,16 @@ Remote discovery uses paginated S3 ListObjectsV2 requests. The client needs buck
 
 A model ID is a single safe path segment; a version is an opaque safe string (no traversal, separators, or leading dot). `artifact.json` must include `config.pbtxt`, is capped at 1 MiB, and each listed file is capped at 128 GiB. File paths must stay under the model root and be unique. An uncached unversioned load selects the sole published version. When several versions exist, select one explicitly.
 
+## Direct LFM snapshots on CUDA
+
+Place the original Hugging Face checkpoint under `<prefix>/<modelId>/` or `<prefix>/<modelId>/<revision>/`. Use its ID from `GET /v1/models` in a chat request:
+
+```json
+{"model":"my-lfm@my-revision","messages":[{"role":"user","content":"Hello"}]}
+```
+
+The first request waits for download and GPU warmup. k-infer reads the config, tokenizer, and weights named by the safetensors index (or a single `model.safetensors`). It creates the Triton configuration inside the local cache. The CUDA engine supports BF16 and ModelOpt NVFP4 LFM2 MoE checkpoints with its supported geometry. Adapter subdirectories are ignored; supply merged weights for fine-tunes. Give updated snapshots a new revision to distinguish them from cached weights.
+
 ## Cache and provisioning
 
 Remote artifacts materialize into a verified, immutable cache:
@@ -77,9 +87,9 @@ An existing but malformed default file is an error, not silently ignored. This c
 
 ## API surface
 
-- `POST /settings` accepts an optional `modelVersion`. Omitting it retains the previous value; a version change reloads the model.
+- `POST /settings` accepts an optional `modelVersion`. Omitting it retains the version when the model name stays the same; a version change reloads the model.
 - `/model/load/stream` reports download progress (`bytesLoaded`, `totalBytes`, `etaMs`) during the `resolve` stage.
-- `GET /v1/models` and the model picker list bucket contents on demand alongside local and cached models. Uncached artifacts appear as `modelId@version`. A raw checkpoint identified by `config.json` appears as a snapshot and requires packaging before Triton can load it. If remote discovery fails, the server logs a warning and returns local and cached models with the usual echo fallback. Health checks use only local and cached information.
+- `GET /v1/models` and the model picker list bucket contents on demand alongside local and cached models. Uncached artifacts appear as `modelId@version`. Compatible raw CUDA LFM2 MoE checkpoints appear as chat models; other raw checkpoints appear as snapshots. If remote discovery fails, the server logs a warning and returns local and cached models with the usual echo fallback. Health checks use only local and cached information.
 - Remote model capability (chat/embed/image) comes from the materialized `config.pbtxt`.
 
 ## Client behavior

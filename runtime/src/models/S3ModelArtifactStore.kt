@@ -17,12 +17,19 @@ class S3ModelArtifactStore(
 
     private fun key(vararg parts: String) = (listOf(config.prefix).filter { it.isNotEmpty() } + parts).joinToString("/")
 
-    override suspend fun listModels(): List<StoredModel> {
+    override suspend fun listModels(): List<StoredModel> = discover(null)
+
+    override suspend fun versions(modelId: String): List<StoredModel> {
+        requireSafeModelSegment("id", modelId)
+        return discover(modelId)
+    }
+
+    private suspend fun discover(modelId: String?): List<StoredModel> {
         val root = if (config.prefix.isEmpty()) "" else "${config.prefix}/"
         val request =
             ListObjectsV2Request {
                 bucket = config.bucket
-                prefix = root
+                prefix = modelId?.let { "$root$it/" } ?: root
             }
         val found = mutableSetOf<StoredModel>()
         client.listObjectsV2Paginated(request).collect { page ->
@@ -33,7 +40,34 @@ class S3ModelArtifactStore(
                     ?.let(found::add)
             }
         }
-        return found.sortedWith(compareBy({ it.ref }, { it.snapshot })).distinctBy { it.ref }
+        return found
+            .filter { modelId == null || it.id == modelId }
+            .sortedWith(
+                compareBy({ it.ref }, { it.snapshot }),
+            ).distinctBy { it.ref }
+            .map { model ->
+                if (modelId != null || !model.snapshot || !isSafeModelSegment(model.id)) return@map model
+                val compatible =
+                    try {
+                        supportsLfm(small(key(model.snapshotPath, "config.json")))
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        false
+                    }
+                model.copy(loadable = compatible)
+            }
+    }
+
+    override suspend fun snapshot(
+        model: StoredModel,
+        cache: ModelCache,
+        onSize: (Long) -> Unit,
+        onBytes: (Long) -> Unit,
+    ): ModelCache.Entry {
+        requireSafeModelSegment("id", model.id)
+        model.version?.let { requireSafeModelSegment("version", it) }
+        return S3LfmSnapshot(client, config.bucket, key(model.snapshotPath) + "/", model, onBytes).materialize(cache, onSize)
     }
 
     override suspend fun manifest(
@@ -94,3 +128,5 @@ private fun modelFromKey(key: String): StoredModel? {
         else -> StoredModel(folders.dropLast(1).joinToString("/"), folders.last(), snapshot = true)
     }
 }
+
+private val StoredModel.snapshotPath: String get() = listOfNotNull(id, version).joinToString("/")
