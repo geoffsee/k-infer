@@ -30,6 +30,10 @@ curl -fsS http://localhost:8080/health
 
 The curl duration includes HTTP and runtime work, not server startup. Record the actual reply in a separate correctness check; discarding it for timing is not accuracy validation.
 
+## GX10 libllama harness
+
+Run staged BF16 GGUF inference through the embedded JVM runtime and measure load time, prefill, decode, and JNI latency with the [GX10 benchmark runner](../kernels/triton-libllama-backend/bench/README.md).
+
 ## Native Metal harness
 
 Build the target using the [Metal guide](backends/metal.md), then run:

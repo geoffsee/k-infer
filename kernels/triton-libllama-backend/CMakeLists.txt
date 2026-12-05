@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.25)
+project(triton_libllama LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(nlohmann_json REQUIRED)
+find_path(LLAMA_INCLUDE_DIR llama.h REQUIRED)
+find_path(GGML_INCLUDE_DIR ggml.h REQUIRED)
+find_library(LLAMA_LIBRARY llama REQUIRED)
+add_library(triton_libllama SHARED backend.cc)
+target_compile_definitions(triton_libllama PRIVATE _COMPILING_TRITONBACKEND=1)
+target_include_directories(triton_libllama PRIVATE "${TRITON_HOME}/include" "../triton-cuda-backend/src"
+                          "${LLAMA_INCLUDE_DIR}" "${GGML_INCLUDE_DIR}")
+target_link_libraries(triton_libllama PRIVATE "${LLAMA_LIBRARY}" nlohmann_json::nlohmann_json "${TRITON_HOME}/lib/libtritonserver.so")
