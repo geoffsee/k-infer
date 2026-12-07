@@ -214,18 +214,30 @@ internal class LeaseGate {
     private var closed = false
 
     val openLeases: Int get() = lock.withLock { open }
+    val isClosing: Boolean get() = lock.withLock { closed }
 
-    fun tryAcquire(): AutoCloseable? {
+    fun tryAcquire(): Lease? {
         lock.withLock {
             if (closed) return null
             open++
         }
-        val done = AtomicBoolean(false)
-        return AutoCloseable {
+        return Lease(this)
+    }
+
+    class Lease internal constructor(
+        private val gate: LeaseGate,
+    ) : AutoCloseable {
+        private val done = AtomicBoolean(false)
+
+        fun requireOwner(owner: LeaseGate) {
+            check(gate === owner && !done.get()) { "A valid lease on the selected service is required" }
+        }
+
+        override fun close() {
             if (done.compareAndSet(false, true)) {
-                lock.withLock {
-                    open--
-                    released.signalAll()
+                gate.lock.withLock {
+                    gate.open--
+                    gate.released.signalAll()
                 }
             }
         }
@@ -242,7 +254,7 @@ internal class LeaseGate {
         lock.withLock {
             if (closed) return false
             closed = true
-            while (open > 0) released.await()
+            while (open > 0) released.awaitUninterruptibly()
             true
         }
 }

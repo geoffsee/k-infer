@@ -11,14 +11,26 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "scheduler.h"
 
 using namespace kinfer::libllama;
 using namespace std::chrono_literals;
+
+// Fail one worker allocation without affecting the test/controller thread.
+thread_local bool fail_next_allocation = false;
+void* operator new(std::size_t size) {
+  if (std::exchange(fail_next_allocation, false)) throw std::bad_alloc();
+  if (void* memory = std::malloc(size ? size : 1)) return memory;
+  throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 
 namespace {
 int failures = 0;
@@ -54,10 +66,14 @@ struct Call {
   bool Ready() const { return future.wait_for(0s) == std::future_status::ready; }
 };
 
-std::shared_ptr<Call> Submit(Scheduler& s, const std::string& prompt, int limit) {
+std::shared_ptr<Call> Submit(Scheduler& s, const std::string& prompt, int limit,
+                             std::function<void()> poll = {}) {
   auto call = std::make_shared<Call>();
   GenerationCallbacks cb;
-  cb.cancelled = [call] { return call->cancel.load(); };
+  cb.cancelled = [call, poll] {
+    if (poll) poll();
+    return call->cancel.load();
+  };
   cb.on_token = [call](std::string_view piece) {
     std::lock_guard<std::mutex> lock(call->mu);
     call->streamed.append(piece);
@@ -69,6 +85,24 @@ std::shared_ptr<Call> Submit(Scheduler& s, const std::string& prompt, int limit)
   s.Submit(prompt, limit, 0.0f, std::move(cb));
   return call;
 }
+
+struct WorkerBarrier {
+  std::promise<void> entered;
+  std::future<void> ready = entered.get_future();
+  std::promise<void> release;
+  std::shared_future<void> resume = release.get_future().share();
+  std::atomic<bool> used{false};
+
+  void Poll() {
+    if (!used.exchange(true)) {
+      entered.set_value();
+      if (resume.wait_for(30s) != std::future_status::ready) std::abort();
+    }
+  }
+  void Wait() {
+    if (ready.wait_for(30s) != std::future_status::ready) std::abort();
+  }
+};
 
 void WaitForTokens(Call& call, int n) {
   for (int i = 0; i < 6000 && call.tokens.load() < n && !call.Ready(); ++i)
@@ -256,11 +290,10 @@ void TestSlotReuseAndLateJoin(llama_model* model) {
   const auto& l = late->Wait();
   CHECK(l.status == Status::Ok && l.metrics.peak_active_sequences == 2,
         "late request joined: peak=%d", l.metrics.peak_active_sequences);
-  CHECK(!first->Ready() || first->Wait().metrics.total_ms > l.metrics.total_ms,
-        "late request finished while the first was decoding");
   CHECK(l.metrics.queue_ms < 100, "late request admitted promptly: %.1fms", l.metrics.queue_ms);
   first->cancel = true;
-  first->Wait();
+  CHECK(first->Wait().metrics.completion_at_ms > l.metrics.completion_at_ms,
+        "late request finished while the first was decoding");
   ExpectIdle(s);
 }
 
@@ -285,8 +318,7 @@ void TestFifoTokenBudget(llama_model* model) {
   CHECK(co.metrics.admission_order > bo.metrics.admission_order, "admission order B=%llu C=%llu",
         static_cast<unsigned long long>(bo.metrics.admission_order),
         static_cast<unsigned long long>(co.metrics.admission_order));
-  CHECK(co.metrics.queue_ms >= bo.metrics.queue_ms - 1, "queue wait B=%.1f C=%.1f", bo.metrics.queue_ms,
-        co.metrics.queue_ms);
+  CHECK(co.metrics.admission_at_ms >= bo.metrics.admission_at_ms, "shared-clock FIFO admission");
   for (const auto* m : {&bo.metrics, &co.metrics}) {
     CHECK(std::abs(m->ttft_ms - m->queue_ms - m->decode_ttft_ms) < 0.001,
           "TTFT includes queue: %.3f = %.3f + %.3f", m->ttft_ms, m->queue_ms, m->decode_ttft_ms);
@@ -339,16 +371,95 @@ void TestCancellation(llama_model* model) {
 void TestShutdown(llama_model* model) {
   std::puts("shutdown with active and queued work");
   auto s = std::make_unique<Scheduler>(model, Config(2));
+  WorkerBarrier barrier;
   std::vector<std::shared_ptr<Call>> calls;
-  for (int i = 0; i < 5; ++i) calls.push_back(Submit(*s, kLongPrompt, 300));
-  WaitForTokens(*calls[0], 3);
-  s->Stop();
+  calls.push_back(Submit(*s, kLongPrompt, 300, [&] { barrier.Poll(); }));
+  barrier.Wait();
+  for (int i = 1; i < 5; ++i) calls.push_back(Submit(*s, kLongPrompt, 300));
+  auto stopped = std::async(std::launch::async, [&] { s->Stop(); });
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (!s->Stats().stopping && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::yield();
+  CHECK(s->Stats().stopping, "Stop established the shutdown boundary");
+  for (auto& c : calls) CHECK(!c->Ready(), "request outstanding at shutdown");
+  barrier.release.set_value();
+  if (stopped.wait_for(30s) != std::future_status::ready) std::abort();
+  stopped.get();
   for (auto& c : calls) CHECK(c->Wait(30s).status == Status::Unavailable, "%s", c->Wait().message.c_str());
   auto after = Submit(*s, Chat("Hello"), 4);
   CHECK(after->Ready() && after->Wait().status == Status::Unavailable, "submit after stop rejected");
   calls.push_back(after);
   s.reset();
   ExpectOnce(calls);
+}
+
+void TestActivationAllocationFailure(llama_model* model) {
+  std::puts("activation allocation failure retains requests and capacity");
+  Scheduler s(model, Config(3));
+  WorkerBarrier barrier;
+  auto first = Submit(s, kLongPrompt, 300, [&] { barrier.Poll(); });
+  barrier.Wait();
+  auto second = Submit(s, kLongPrompt, 300);
+  auto third = Submit(s, kLongPrompt, 300);
+  std::atomic<bool> injected{false};
+  auto queued = Submit(s, SecretPrompt(0, 0), 12, [&] {
+    if (!injected.exchange(true)) fail_next_allocation = true;
+  });
+  barrier.release.set_value();
+  for (auto& c : {first, second, third})
+    CHECK(c->Wait(30s).status == Status::Internal, "admitted request completed after allocation failure");
+  CHECK(injected, "allocation failure injected on the worker");
+  CHECK(queued->Wait(30s).status == Status::Ok, "queued request still served");
+  auto reuse = Submit(s, SecretPrompt(1, 0), 12);
+  CHECK(reuse->Wait(30s).status == Status::Ok, "capacity reusable after allocation failure");
+  ExpectOnce({first, second, third, queued, reuse});
+  ExpectIdle(s);
+}
+
+void TestCallbackStopReentry(llama_model* model) {
+  std::puts("callback Stop reentry is rejected without joining");
+  Scheduler s(model, Config(1));
+  auto call = std::make_shared<Call>();
+  GenerationCallbacks cb;
+  cb.on_complete = [&, call](GenerationOutcome&& outcome) {
+    bool rejected = false;
+    try { s.Stop(); } catch (const std::logic_error&) { rejected = true; }
+    CHECK(rejected, "callback Stop rejected");
+    ++call->completions;
+    call->promise.set_value(std::move(outcome));
+  };
+  s.Submit(Chat("Hello"), 1, 0, cb);
+  CHECK(call->Wait(30s).status == Status::Ok, "worker callback returns normally");
+  // A Stop-owned pending completion also runs inside the completion guard.
+  WorkerBarrier barrier;
+  auto active = Submit(s, kLongPrompt, 300, [&] { barrier.Poll(); });
+  barrier.Wait();
+  auto pending = std::make_shared<Call>();
+  Scheduler nested(model, Config(1));
+  cb.on_complete = [&, pending](GenerationOutcome&& outcome) {
+    bool rejected = false;
+    try { s.Stop(); } catch (const std::logic_error&) { rejected = true; }
+    CHECK(rejected, "Stop-owned callback reentry rejected");
+    GenerationCallbacks inner;
+    inner.on_complete = [&](GenerationOutcome&&) {
+      bool nested_rejected = false;
+      try { s.Stop(); } catch (const std::logic_error&) { nested_rejected = true; }
+      CHECK(nested_rejected, "nested callback cannot reenter outer Stop");
+    };
+    nested.Submit(Chat("Hello"), 0, 0, std::move(inner));
+    ++pending->completions;
+    pending->promise.set_value(std::move(outcome));
+  };
+  s.Submit(Chat("Hello"), 1, 0, cb);
+  auto stopped = std::async(std::launch::async, [&] { s.Stop(); });
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (!s.Stats().stopping && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  CHECK(s.Stats().stopping, "external Stop owns shutdown while worker is in a callback");
+  barrier.release.set_value();
+  if (stopped.wait_for(30s) != std::future_status::ready) std::abort();
+  stopped.get();
+  CHECK(pending->Wait(30s).status == Status::Unavailable, "pending completion from Stop");
+  ExpectOnce({call, active, pending});
 }
 }  // namespace
 
@@ -381,6 +492,8 @@ int main(int argc, char** argv) {
   TestOverflow(model);
   TestCancellation(model);
   TestShutdown(model);
+  TestActivationAllocationFailure(model);
+  TestCallbackStopReentry(model);
   llama_model_free(model);
   llama_backend_free();
   std::printf("%s (%d failures, %.1fs)\n", failures ? "FAILED" : "PASSED", failures,

@@ -17,6 +17,20 @@
 namespace kinfer::libllama {
 namespace {
 using Clock = std::chrono::steady_clock;
+struct CompletionScope;
+thread_local const CompletionScope* completion_scope = nullptr;
+struct CompletionScope {
+  const void* scheduler;
+  const CompletionScope* previous = completion_scope;
+  explicit CompletionScope(const void* owner) : scheduler(owner) { completion_scope = this; }
+  ~CompletionScope() { completion_scope = previous; }
+};
+
+bool CompletingScheduler(const void* scheduler) {
+  for (auto* scope = completion_scope; scope; scope = scope->previous)
+    if (scope->scheduler == scheduler) return true;
+  return false;
+}
 
 double Ms(Clock::time_point from, Clock::time_point to) {
   return std::chrono::duration<double, std::milli>(to - from).count();
@@ -137,6 +151,7 @@ struct Scheduler::Impl {
   std::vector<std::unique_ptr<Sequence>> active;
   size_t prefill_rotation = 0;
   std::thread worker;
+  std::thread::id worker_id;
   std::once_flag stop_once;
 
   Impl(llama_model* m, const SchedulerConfig& c) : model(m), config(c) {
@@ -175,20 +190,28 @@ struct Scheduler::Impl {
     if (!batch) throw std::runtime_error("Could not create llama batch");
     for (int id = config.max_active_sequences - 1; id >= 0; --id)
       free_seq_ids.push_back(id);
+    admitted.reserve(config.max_active_sequences);
+    active.reserve(config.max_active_sequences);
     worker = std::thread([this] { Run(); });
+    worker_id = worker.get_id();
   }
 
   ~Impl() { Stop(); }
+
+  void CompleteRequest(GenerationCallbacks& callbacks, GenerationOutcome&& outcome) {
+    CompletionScope scope(this);
+    Complete(callbacks, std::move(outcome));
+  }
 
   void Submit(const std::string& prompt, int limit, float temperature,
               GenerationCallbacks callbacks) {
     const auto enqueued = Clock::now();
     if (limit <= 0 || !std::isfinite(temperature) || temperature < 0)
-      return Complete(callbacks, Failure(Status::InvalidArgument,
+      return CompleteRequest(callbacks, Failure(Status::InvalidArgument,
                                          "Expected positive MAX_TOKENS and "
                                          "finite nonnegative TEMPERATURE"));
     if (prompt.size() > INT32_MAX)
-      return Complete(callbacks, Failure(Status::InvalidArgument,
+      return CompleteRequest(callbacks, Failure(Status::InvalidArgument,
                                          "Prompt is too large to tokenize"));
     auto request = std::make_unique<Request>();
     request->tokens.resize(config.max_sequence_tokens);
@@ -199,7 +222,7 @@ struct Scheduler::Impl {
                                  true, true);
     if (n <= 0 ||
         static_cast<long long>(n) + limit > config.max_sequence_tokens)
-      return Complete(callbacks,
+      return CompleteRequest(callbacks,
                       Failure(Status::InvalidArgument,
                               "Prompt and MAX_TOKENS exceed context capacity"));
     request->tokens.resize(n);
@@ -239,7 +262,7 @@ struct Scheduler::Impl {
     }
     cv.notify_one();
     if (rejected)
-      Complete(rejected->callbacks, Failure(Status::Unavailable, reason));
+      CompleteRequest(rejected->callbacks, Failure(Status::Unavailable, reason));
   }
 
   // Strict FIFO: the head waits for capacity and later requests never pass it.
@@ -247,6 +270,7 @@ struct Scheduler::Impl {
     const auto now = Clock::now();
     while (!queue.empty() && !free_seq_ids.empty() &&
            reserved_tokens + queue.front()->reserved <= context) {
+      admitted.reserve(admitted.size() + 1);
       auto request = std::move(queue.front());
       queue.pop_front();
       queued_bytes -= request->bytes;
@@ -267,7 +291,7 @@ struct Scheduler::Impl {
     reserved_tokens -= request.reserved;
     --claimed;
     ++completed;
-    AdmitLocked();
+    if (!stopping) AdmitLocked();
   }
 
   void Finish(std::unique_ptr<Sequence> seq, GenerationOutcome&& outcome) {
@@ -301,10 +325,12 @@ struct Scheduler::Impl {
     if (outcome.status == Status::Ok) outcome.reply = std::move(seq->reply);
     seq->sampler.reset();
     ReleaseSlot(request);
-    Complete(request.callbacks, std::move(outcome));
+    CompleteRequest(request.callbacks, std::move(outcome));
   }
 
-  void Activate(std::unique_ptr<Request> request) {
+  void Activate(std::unique_ptr<Request>& request) {
+    // All potentially throwing allocations happen while fresh still owns request.
+    active.reserve(active.size() + 1);
     auto seq = std::make_unique<Sequence>();
     seq->sampler.reset(llama_sampler_chain_init(llama_sampler_chain_default_params()));
     if (request->temperature > 0) {
@@ -443,13 +469,17 @@ struct Scheduler::Impl {
   void Step() {
     std::vector<std::unique_ptr<Request>> fresh;
     std::vector<std::unique_ptr<Request>> cancelled;
-    {
+    try {
+      // Swapping must leave admitted with its fixed-capacity storage so releasing
+      // a slot never has to allocate while already handling another failure.
+      fresh.reserve(config.max_active_sequences);
       std::lock_guard<std::mutex> lock(mu);
+      cancelled.reserve(queue.size());
       fresh.swap(admitted);
       for (auto it = queue.begin(); it != queue.end();) {
         if (IsCancelled((*it)->callbacks)) {
-          queued_bytes -= (*it)->bytes;
           cancelled.push_back(std::move(*it));
+          queued_bytes -= cancelled.back()->bytes;
           it = queue.erase(it);
         } else {
           ++it;
@@ -457,17 +487,42 @@ struct Scheduler::Impl {
       }
       // A cancelled head may have been blocking smaller requests behind it.
       if (!cancelled.empty()) AdmitLocked();
+    } catch (...) {
+      for (auto& request : fresh) {
+        ReleaseSlot(*request);
+        CompleteRequest(request->callbacks, Failure(Status::Internal, {}));
+      }
+      for (auto& request : cancelled)
+        CompleteRequest(request->callbacks, Failure(Status::Internal, {}));
+      throw;
     }
     for (auto& request : cancelled) {
       auto outcome = Failure(Status::Cancelled, "Request was cancelled");
       outcome.metrics.prompt_tokens = static_cast<int>(request->tokens.size());
       outcome.metrics.queue_ms = outcome.metrics.total_ms =
           Ms(request->enqueued, Clock::now());
-      Complete(request->callbacks, std::move(outcome));
+      CompleteRequest(request->callbacks, std::move(outcome));
     }
-    for (auto& request : fresh) Activate(std::move(request));
+    try {
+      for (auto& request : fresh) Activate(request);
+    } catch (...) {
+      for (auto& request : fresh) {
+        if (!request) continue;
+        ReleaseSlot(*request);
+        CompleteRequest(request->callbacks, Failure(Status::Internal, {}));
+      }
+      throw;
+    }
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      if (stopping) return;
+    }
     FinishWhere(Status::Cancelled, "Request was cancelled",
                 [](const Sequence& seq) { return IsCancelled(seq.request->callbacks); });
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      if (stopping) return;
+    }
     if (active.empty()) return;
     for (auto& seq : active)
       seq->peak_active = std::max(seq->peak_active, static_cast<int>(active.size()));
@@ -497,6 +552,8 @@ struct Scheduler::Impl {
   }
 
   void Stop() {
+    if (CompletingScheduler(this) || worker_id == std::this_thread::get_id())
+      throw std::logic_error("Cannot stop or destroy a scheduler from its callback");
     std::call_once(stop_once, [this] {
       {
         std::lock_guard<std::mutex> lock(mu);
@@ -527,7 +584,7 @@ struct Scheduler::Impl {
           }
           ++completed;
         }
-        Complete(request->callbacks, Failure(Status::Unavailable, "The model is unloading"));
+        CompleteRequest(request->callbacks, Failure(Status::Unavailable, "The model is unloading"));
       }
     });
   }
@@ -553,6 +610,7 @@ SchedulerStats Scheduler::Stats() const {
   stats.reserved_tokens = impl_->reserved_tokens;
   stats.peak_active = impl_->peak_claimed;
   stats.completed = impl_->completed;
+  stats.stopping = impl_->stopping;
   return stats;
 }
 

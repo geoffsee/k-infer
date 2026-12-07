@@ -1,6 +1,7 @@
 # Backend-neutral scheduler tests. Needs only llama.cpp, so it runs on a CPU build:
 #   cmake -S kernels/triton-libllama-backend/test -B build/libllama-test \
 #     -DLLAMA_INCLUDE_DIR=... -DGGML_INCLUDE_DIR=... -DLLAMA_LIBRARY=...
+#   cmake --build build/libllama-test
 #   build/libllama-test/libllama_scheduler_test path/to/small-chat-model.gguf
 cmake_minimum_required(VERSION 3.25)
 project(libllama_scheduler_test LANGUAGES CXX)

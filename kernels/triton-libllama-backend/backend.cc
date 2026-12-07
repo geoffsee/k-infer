@@ -162,9 +162,13 @@ void Enqueue(Instance& instance, TRITONBACKEND_Request* request, TRITONBACKEND_R
     if (outcome.status != Status::Ok) {
       result = TRITONSERVER_ErrorNew(ErrorCode(outcome.status), outcome.message.c_str());
     } else {
-      if (want_reply) result = WriteTritonBytesOutput(response, "REPLY", outcome.reply);
-      if (!result && want_metrics)
-        result = WriteTritonBytesOutput(response, "METRICS", MetricsJson(outcome, *owner));
+      try {
+        if (want_reply) result = WriteTritonBytesOutput(response, "REPLY", outcome.reply);
+        if (!result && want_metrics)
+          result = WriteTritonBytesOutput(response, "METRICS", MetricsJson(outcome, *owner));
+      } catch (const std::exception& error) {
+        result = TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INTERNAL, error.what());
+      }
     }
     SendFinal(request, response, result);
   };

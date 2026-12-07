@@ -90,6 +90,21 @@ public final class LibLlamaConcurrencyBench {
         return method.invoke(dispatcher);
     }
 
+    static void awaitWarmupDrain(Object dispatch, long timeoutMillis) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        while ((int) diagnostic(dispatch, "getPendingRequests") != 0 && System.nanoTime() < deadline) Thread.sleep(10);
+        if ((int) diagnostic(dispatch, "getPendingRequests") != 0)
+            throw new IllegalStateException("Warmup callbacks did not drain within " + timeoutMillis + " ms");
+    }
+
+    static boolean expectedTimeout(String mode, int index, Exception error) {
+        if (!mode.equals("soak") || index % 79 != 0 || !(error instanceof java.util.concurrent.ExecutionException))
+            return false;
+        Throwable cause = error.getCause();
+        return cause instanceof kotlinx.coroutines.TimeoutCancellationException
+                || cause instanceof java.util.concurrent.TimeoutException;
+    }
+
     public static void main(String[] args) throws Exception {
         int requests = Integer.parseInt(args[1]), limit = Integer.parseInt(args[3]);
         boolean longPrompt = args[2].equals("long");
@@ -112,6 +127,7 @@ public final class LibLlamaConcurrencyBench {
             System.gc();
             System.out.println("MEMORY_BEFORE_RUN " + memory());
             Object dispatch = dispatcher(service);
+            awaitWarmupDrain(dispatch, 15_000);
             long[] before = (long[]) diagnostic(dispatch, "getLifecycleCounts");
             var gate = new CountDownLatch(1);
             var random = new Random(20261206);
@@ -152,11 +168,14 @@ public final class LibLlamaConcurrencyBench {
                 TritonGenerationResult result;
                 try {
                     result = futures.get(i).get(180, TimeUnit.SECONDS);
+                } catch (java.util.concurrent.TimeoutException watchdog) {
+                    failures++;
+                    Files.writeString(output.resolve(i + ".error"), watchdog.toString());
+                    System.out.println("REQ " + i + " FAIL outer watchdog expired: " + watchdog);
+                    continue;
                 } catch (Exception error) {
                     Throwable cause = error.getCause() == null ? error : error.getCause();
-                    boolean expectedTimeout = mode.equals("soak") && i % 79 == 0
-                            && (cause instanceof kotlinx.coroutines.TimeoutCancellationException
-                                || cause instanceof java.util.concurrent.TimeoutException);
+                    boolean expectedTimeout = expectedTimeout(mode, i, error);
                     boolean expectedCancel = mode.equals("soak") && cancelPlanned[i]
                             && cause instanceof java.util.concurrent.CancellationException;
                     if (expectedTimeout) timedOut++;

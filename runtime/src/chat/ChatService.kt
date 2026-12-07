@@ -159,16 +159,16 @@ class ChatService private constructor(
         try {
             awaitLocalModel(model, loader)
             val metal =
-                metalOrNull()?.takeIf { it.modelName == splitModelRef(model).first }
+                metalOrNull()?.takeIf { matchesGenerationModel(it.modelName, it.provisionedVersion, model) }
                     ?: error("Could not load `$model`: the model selection changed")
-            val lease = metal.tryLease() ?: error("Model selection changed before generation started")
+            val lease = metal.tryGenerationLease() ?: error("Model selection changed before generation started")
             return lease.use {
                 // Batching backends share the leased model; others keep generation exclusive.
                 if (metal.concurrentGeneration) {
                     selectionMutex.unlock()
                     selectionHeld = false
                 }
-                components.generation.generateFromMessages(messages, maxTokens, temperature, metal)
+                components.generation.generateFromMessages(messages, maxTokens, temperature, LeasedModel(metal, lease))
             }
         } finally {
             if (selectionHeld) selectionMutex.unlock()
@@ -214,6 +214,16 @@ class ChatService private constructor(
         loader.close()
         cloud.close()
     }
+}
+
+/** Validate the requested version against the exact service that will be leased. */
+internal fun matchesGenerationModel(
+    name: String,
+    version: String?,
+    requested: String,
+): Boolean {
+    val (requestedName, requestedVersion) = splitModelRef(requested)
+    return name == requestedName && (requestedVersion == null || version == requestedVersion)
 }
 
 private suspend fun ChatService.awaitLocalModel(

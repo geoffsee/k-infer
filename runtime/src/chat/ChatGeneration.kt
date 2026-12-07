@@ -24,14 +24,14 @@ internal class ChatGeneration(
         messages: List<Pair<String, String>>,
         maxTokens: Int,
         temperature: Float,
-        leased: TritonMetalService? = null,
+        leased: LeasedModel? = null,
         requestedModel: String? = null,
     ): GeneratedReply {
         val snap = config.snapshot()
         if (leased == null) loadingMessage(snap)?.let { error(it) }
         val backend = if (leased != null) ChatBackend.Metal else ChatBackend.resolve(snap, loader.tritonMetal.get() != null)
         val metal =
-            leased ?: if (backend == ChatBackend.Metal) {
+            leased?.service ?: if (backend == ChatBackend.Metal) {
                 loader.tritonMetal.get() ?: error("Metal backend selected but no model is loaded.")
             } else {
                 null
@@ -40,7 +40,7 @@ internal class ChatGeneration(
         val started = System.nanoTime()
         val response =
             if (metal != null) {
-                metalReply(metal, input, backend.label(leased?.modelName ?: snap.modelName))
+                metalReply(metal, input, backend.label(leased?.service?.modelName ?: snap.modelName), leased?.lease)
             } else {
                 generate(backend, snap, input)
             }
@@ -132,13 +132,15 @@ internal class ChatGeneration(
         metal: TritonMetalService,
         input: ChatInput,
         mode: String,
+        lease: LeaseGate.Lease? = null,
     ): ChatResponse {
         val result =
-            metal.generateWithMetrics(
+            metal.generateWithMetricsUnderLease(
                 promptOrChatMl = buildChatMlPrompt(input),
                 maxTokens = input.maxTokens,
                 temperature = input.temperature,
                 includeMetrics = true,
+                lease = lease,
             )
         val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
         return ChatResponse(reply = result.reply, metrics = metrics, mode = mode)
@@ -180,6 +182,12 @@ internal class ChatGeneration(
 internal data class GeneratedReply(
     val response: ChatResponse,
     val localModel: String?,
+)
+
+/** A model instance paired with the generation lease already acquired by its caller. */
+internal data class LeasedModel(
+    val service: TritonMetalService,
+    val lease: LeaseGate.Lease,
 )
 
 private const val NANOS_PER_MILLISECOND = 1_000_000L

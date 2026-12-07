@@ -85,6 +85,7 @@ data class TritonImageResult(
  * In-process Triton Inference Server wrapper backed by JavaCPP JNI bindings and the custom
  * `libtriton_metal.so` backend on Apple Silicon.
  */
+@Suppress("TooManyFunctions") // Keep public callers intact while adding an internal pre-leased generation path.
 class TritonMetalService(
     private val modelRepositoryPath: Path,
     private val backendDirectoryPath: Path,
@@ -286,6 +287,11 @@ class TritonMetalService(
      */
     fun tryLease(): AutoCloseable? = leases.tryAcquire()
 
+    internal fun tryGenerationLease(): LeaseGate.Lease? = leases.tryAcquire()
+
+    /** Set once by the loader before this service is published for generation. */
+    internal var provisionedVersion: String? = null
+
     fun status(): TritonMetalStatus =
         leases.withLease(SERVICE_CLOSED) {
             val srvReady = BooleanArray(1)
@@ -319,8 +325,16 @@ class TritonMetalService(
         maxTokens: Int = TRITON_DEFAULT_MAX_TOKENS,
         temperature: Float = 0.0f,
         includeMetrics: Boolean = true,
+    ): TritonGenerationResult = generateWithMetricsUnderLease(promptOrChatMl, maxTokens, temperature, includeMetrics, null)
+
+    internal suspend fun generateWithMetricsUnderLease(
+        promptOrChatMl: String,
+        maxTokens: Int,
+        temperature: Float,
+        includeMetrics: Boolean,
+        lease: LeaseGate.Lease?,
     ): TritonGenerationResult =
-        leases.infer {
+        leases.infer(lease) {
             val outputs =
                 dispatcher.infer(server, allocator, modelName, "", TRITON_GENERATE_TIMEOUT_SECONDS) { request ->
                     addString(request, "PROMPT", promptOrChatMl)
@@ -490,8 +504,18 @@ class TritonMetalService(
 }
 
 /** Runs [operation] on the IO dispatcher under a lease that keeps the service open. */
-private suspend fun <T> LeaseGate.infer(operation: suspend () -> T): T =
-    withContext(Dispatchers.IO) { withLease(SERVICE_CLOSED) { operation() } }
+internal suspend fun <T> LeaseGate.infer(
+    lease: LeaseGate.Lease? = null,
+    operation: suspend () -> T,
+): T =
+    withContext(Dispatchers.IO) {
+        if (lease == null) {
+            withLease(SERVICE_CLOSED) { operation() }
+        } else {
+            lease.requireOwner(this@infer)
+            operation()
+        }
+    }
 
 private val modelConfigJson = Json { ignoreUnknownKeys = true }
 
@@ -503,19 +527,30 @@ private fun schedulesConcurrently(
     modelName: String,
 ): Boolean {
     val message = TRITONSERVER_Message()
-    // Without a readable config, fall back to exclusive leases rather than failing the load.
+    // Without a readable config, keep the selection lock rather than failing the load.
     TRITONSERVER_ServerModelConfig(server, modelName, -1L, 1, message)?.let {
         TRITONSERVER_ErrorDelete(it)
         return false
     }
     try {
-        val base = BytePointer()
-        val size = SizeTPointer(1)
-        checkTriton(TRITONSERVER_MessageSerializeToJson(message, base, size), "MessageSerializeToJson")
-        val bytes = ByteArray(size.get(0).toInt()).also { base.limit(size.get(0)).get(it) }
-        val config = modelConfigJson.parseToJsonElement(bytes.decodeToString()).jsonObject
-        return config["backend"]?.jsonPrimitive?.content in CONCURRENT_BACKENDS
+        return readableConcurrentConfig {
+            val base = BytePointer()
+            val size = SizeTPointer(1)
+            checkTriton(TRITONSERVER_MessageSerializeToJson(message, base, size), "MessageSerializeToJson")
+            val bytes = ByteArray(size.get(0).toInt()).also { base.limit(size.get(0)).get(it) }
+            bytes.decodeToString()
+        }
     } finally {
         TRITONSERVER_MessageDelete(message)?.let { TRITONSERVER_ErrorDelete(it) }
     }
 }
+
+internal fun readableConcurrentConfig(read: () -> String): Boolean =
+    try {
+        val config = modelConfigJson.parseToJsonElement(read()).jsonObject
+        config["backend"]?.jsonPrimitive?.content in CONCURRENT_BACKENDS
+    } catch (_: IllegalStateException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    }

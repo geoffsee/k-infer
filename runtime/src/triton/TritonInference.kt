@@ -1,9 +1,5 @@
 package org.gsio.kkt.runtime
 
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.future.await
-import kotlinx.coroutines.withTimeout
 import org.bytedeco.javacpp.BytePointer
 import org.bytedeco.javacpp.IntPointer
 import org.bytedeco.javacpp.LongPointer
@@ -40,7 +36,6 @@ import org.bytedeco.tritonserver.tritonserver.TRITONSERVER_ResponseAllocator
 import org.bytedeco.tritonserver.tritonserver.TRITONSERVER_Server
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.seconds
 
@@ -291,14 +286,8 @@ internal class TritonRequestDispatcher : AutoCloseable {
         label: String,
         timeoutSeconds: Long,
     ): TRITONSERVER_InferenceResponse =
-        try {
-            withTimeout(timeoutSeconds.seconds) { entry.response.await() }
-        } catch (timeout: TimeoutCancellationException) {
+        awaitTritonResponse(entry.response, timeoutSeconds.seconds, "Triton inference$label timed out after ${timeoutSeconds}s") {
             abandon(entry)
-            throw TimeoutException("Triton inference$label timed out after ${timeoutSeconds}s").initCause(timeout)
-        } catch (cancelled: CancellationException) {
-            abandon(entry)
-            throw cancelled
         }
 
     private fun abandon(entry: InFlight) {
@@ -309,9 +298,7 @@ internal class TritonRequestDispatcher : AutoCloseable {
         }
         // Whichever side completes the future first owns the response: the callback deletes a
         // response that arrives after this, and this deletes one that arrived just before.
-        if (!entry.response.completeExceptionally(CancellationException("Caller stopped waiting"))) {
-            entry.response.getNow(null)?.let(::deleteResponse)
-        }
+        entry.response.abandonResponse()?.let(::deleteResponse)
     }
 
     override fun close() {

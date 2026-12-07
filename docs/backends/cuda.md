@@ -101,7 +101,7 @@ Requests over `max_sequence_tokens` fail with the existing invalid-argument erro
 
 ### Leases, switching, and shutdown
 
-The runtime gives libllama models shared generation leases, so several HTTP requests for the same model run at the same time. Other backends keep exclusive leases. Model selection and loading stay serialized. Switching models or backends does not stop requests already generating: the old service closes only after its leases are released. If the native model unloads with work outstanding, every queued and active request receives exactly one `UNAVAILABLE` response ("The model is unloading"). Responses and usage metering name the model that generated them.
+The runtime gives libllama models shared generation leases, so several HTTP requests for the same model run at the same time. For other backends, a request selecting a model from the local store holds the selection lock until generation finishes, so those requests run one at a time. Requests that name no model skip that lock. Model selection and loading stay serialized. Switching models or backends does not stop requests already generating: the old service closes on the loader thread only after its leases are released, without blocking the settings caller. Generation reuses its existing lease even when closing has begun. Responses and usage metering name the model that generated them, and an explicitly requested version is checked against that same service. If the native model unloads with work outstanding, every queued and active request receives exactly one `UNAVAILABLE` response ("The model is unloading").
 
 ### Metrics
 

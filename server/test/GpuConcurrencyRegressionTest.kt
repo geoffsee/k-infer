@@ -20,6 +20,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.gsio.kkt.OpenAiChatCompletionRequest
 import org.gsio.kkt.OpenAiChatCompletionResponse
 import org.gsio.kkt.OpenAiChatMessage
@@ -45,8 +46,15 @@ class GpuConcurrencyRegressionTest {
             val started = System.nanoTime()
             val outcome =
                 coroutineScope {
-                    val generation = async { http.chat(triton.modelName, LONG_PROMPT, LONG_MAX_TOKENS) }
-                    delay(SWITCH_DELAY_MS)
+                    val generation =
+                        async {
+                            val response = http.chat(triton.modelName, LONG_PROMPT, LONG_MAX_TOKENS)
+                            response to elapsedMs(started)
+                        }
+                    withTimeout(READINESS_TIMEOUT_MS) {
+                        while (pendingRequests(triton) == 0 && !generation.isCompleted) delay(10)
+                    }
+                    assertTrue(pendingRequests(triton) > 0 && !generation.isCompleted, "GPU request must be in flight before switch")
                     val switchedAtMs = elapsedMs(started)
                     val settings =
                         async {
@@ -55,11 +63,13 @@ class GpuConcurrencyRegressionTest {
                                 setBody(RuntimeSettingsRequest(preferredBackend = "echo"))
                             }
                         }
-                    val response = generation.await()
-                    val finishedAtMs = elapsedMs(started)
+                    val settingResponse = settings.await()
+                    assertEquals(HttpStatusCode.OK, settingResponse.status, settingResponse.bodyAsText())
+                    assertTrue(!generation.isCompleted, "Settings must change while generation is still running")
+                    val (response, finishedAtMs) = generation.await()
                     println(
                         "in-flight switch: switchedAtMs=$switchedAtMs " +
-                            "generationFinishedAtMs=$finishedAtMs settings=${settings.await().status}",
+                            "generationFinishedAtMs=$finishedAtMs settings=${settingResponse.status}",
                     )
                     assertTrue(
                         finishedAtMs > switchedAtMs,
@@ -153,12 +163,20 @@ class GpuConcurrencyRegressionTest {
         }
 
     private fun elapsedMs(startedNanos: Long): Long = (System.nanoTime() - startedNanos) / NANOS_PER_MS
+
+    // Test-only access to the same dispatcher diagnostic used by the native benchmark.
+    private fun pendingRequests(service: TritonMetalService): Int {
+        val field = TritonMetalService::class.java.getDeclaredField("dispatcher").apply { isAccessible = true }
+        val dispatcher = field.get(service)
+        val method = dispatcher.javaClass.getMethod("getPendingRequests").apply { isAccessible = true }
+        return method.invoke(dispatcher) as Int
+    }
 }
 
 private const val LONG_PROMPT = "Count from 1 to 1000 in words, separated by commas. Do not stop early."
 private const val LONG_MAX_TOKENS = 1024
 private const val SHORT_MAX_TOKENS = 16
-private const val SWITCH_DELAY_MS = 750L
+private const val READINESS_TIMEOUT_MS = 10_000L
 
 // One more than JavaCPP's default @Allocator(max = 10) live callback instances per FunctionPointer class.
 private const val CONCURRENT_REQUESTS = 11

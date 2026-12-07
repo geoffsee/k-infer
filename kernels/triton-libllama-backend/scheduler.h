@@ -57,12 +57,14 @@ struct GenerationOutcome {
 
 struct GenerationCallbacks {
   // Polled on the scheduler thread while the request is queued or active.
+  // Must not call Scheduler members: queued predicates run under its mutex.
   std::function<bool()> cancelled;
   // Every sampled token that becomes part of the reply passes through here, in
   // order, on the scheduler thread.
   std::function<void(std::string_view)> on_token;
   // Called exactly once. Requests rejected at submission complete on the
-  // submitting thread; all others complete on the scheduler thread.
+  // submitting thread; normal completions run on the worker, and Stop() runs
+  // pending completions on its calling thread. Completion callbacks must not throw.
   std::function<void(GenerationOutcome&&)> on_complete;
 };
 
@@ -72,6 +74,7 @@ struct SchedulerStats {
   int reserved_tokens = 0;
   int peak_active = 0;
   uint64_t completed = 0;
+  bool stopping = false;
 };
 
 // Continuous-batching generation over one llama context. A single worker
@@ -90,6 +93,9 @@ class Scheduler {
               GenerationCallbacks callbacks);
   // Stops the worker after its current step and fails outstanding work with
   // Status::Unavailable. Idempotent.
+  // Calling Stop() from this scheduler's callbacks throws std::logic_error before
+  // waiting or joining. Destroying the scheduler from a callback is forbidden and
+  // terminates the process rather than deadlocking or accessing a freed context.
   void Stop();
 
   SchedulerStats Stats() const;
