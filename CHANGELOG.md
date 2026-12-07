@@ -32,7 +32,7 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Fixed
 
-- CodeRabbit follow-up: preserve service and caller timeout identities, reuse generation leases across model switches, validate the leased model version, and retain native teardown ownership through interruption. Harden scheduler allocation failure handling and benchmark/test synchronization.
+- CodeRabbit follow-up: preserve service and caller timeout identities, reuse generation leases across model switches, validate the leased model version, and retain native teardown ownership through interruption. Harden scheduler allocation failure handling and benchmark/test synchronization. Second review round: non-allocating cancellation and shutdown completion, a Run-scoped worker marker instead of a reusable thread ID, overflow-safe admission, post-sampling first-token timestamps, and inline close when retirement races loader shutdown.
 - More than ten overlapping native requests no longer abort the JVM. Triton completions share one callback pair instead of allocating JavaCPP callbacks per request, and timeouts and cancellations now cancel the native request.
 - `.env.secrets` values consisting of a single quote character no longer crash the desktop launcher.
 - The native integration check appends the complete backend library path instead of its path components.

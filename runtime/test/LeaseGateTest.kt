@@ -11,6 +11,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 class LeaseGateTest {
     @Test
@@ -85,10 +86,10 @@ class LeaseGateTest {
             try {
                 awaitClosing(gate)
                 assertEquals("generated", gate.infer(lease) { "generated" })
-                assertFailsWith<IllegalStateException> { gate.infer { error("must not execute") } }
-                assertFailsWith<IllegalStateException> { LeaseGate().infer(lease) { error("wrong service") } }
+                assertFailsWith<IllegalStateException> { gate.infer { fail("must not execute") } }
+                assertFailsWith<IllegalStateException> { LeaseGate().infer(lease) { fail("wrong service") } }
                 lease.close()
-                assertFailsWith<IllegalStateException> { gate.infer(lease) { error("released lease") } }
+                assertFailsWith<IllegalStateException> { gate.infer(lease) { fail("released lease") } }
             } finally {
                 lease.close()
                 closer.join(5000)

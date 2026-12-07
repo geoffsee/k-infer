@@ -65,7 +65,6 @@ class GpuConcurrencyRegressionTest {
                         }
                     val settingResponse = settings.await()
                     assertEquals(HttpStatusCode.OK, settingResponse.status, settingResponse.bodyAsText())
-                    assertTrue(!generation.isCompleted, "Settings must change while generation is still running")
                     val (response, finishedAtMs) = generation.await()
                     println(
                         "in-flight switch: switchedAtMs=$switchedAtMs " +

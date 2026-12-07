@@ -12,6 +12,20 @@ import kotlin.test.assertTrue
 
 class MetalServiceRetirementTest {
     @Test
+    fun retirementAfterExecutorShutdownClosesInlineExactlyOnce() {
+        val loader = MetalModelLoader(RuntimeConfig(initialBackend = PreferredBackend.Echo), null)
+        loader.close()
+        var closes = 0
+        val caller = Thread.currentThread()
+        loader.retireService {
+            assertEquals(caller, Thread.currentThread(), "rejected retirement closes on its caller")
+            closes++
+        }
+        loader.close()
+        assertEquals(1, closes, "detached service has exactly one close owner")
+    }
+
+    @Test
     fun retirementDoesNotBlockTheGenerationContinuationOrLoseCleanupOnShutdown() {
         val config = RuntimeConfig(initialBackend = PreferredBackend.Echo)
         val loader = MetalModelLoader(config, null)

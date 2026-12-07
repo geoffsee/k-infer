@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.transformWhile
 import org.gsio.kkt.ModelLoadProgress
 import java.nio.file.Path
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -163,7 +164,12 @@ internal class MetalModelLoader(
     }
 
     internal fun retireService(retired: AutoCloseable) {
-        loadExecutor.execute { retired.close() }
+        try {
+            loadExecutor.execute { retired.close() }
+        } catch (_: RejectedExecutionException) {
+            // Rejection happens only after shutdown, so this caller is the only close owner.
+            retired.close()
+        }
     }
 
     fun close() {
