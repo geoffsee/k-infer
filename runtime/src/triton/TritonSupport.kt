@@ -2,6 +2,9 @@ package org.gsio.kkt.runtime
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 private const val TRITON_NANOS_PER_MILLI = 1_000_000.0
 
@@ -198,4 +201,60 @@ internal fun selectTritonModel(
         totalBytes,
     )
     return selection
+}
+
+/**
+ * Counts open leases on a closeable resource. Leases are shared: any number may be open at once.
+ * Closing refuses new leases and blocks until the open ones are released.
+ */
+internal class LeaseGate {
+    private val lock = ReentrantLock()
+    private val released = lock.newCondition()
+    private var open = 0
+    private var closed = false
+
+    val openLeases: Int get() = lock.withLock { open }
+    val isClosing: Boolean get() = lock.withLock { closed }
+
+    fun tryAcquire(): Lease? {
+        lock.withLock {
+            if (closed) return null
+            open++
+        }
+        return Lease(this)
+    }
+
+    class Lease internal constructor(
+        private val gate: LeaseGate,
+    ) : AutoCloseable {
+        private val done = AtomicBoolean(false)
+
+        fun requireOwner(owner: LeaseGate) {
+            check(gate === owner && !done.get()) { "A valid lease on the selected service is required" }
+        }
+
+        override fun close() {
+            if (done.compareAndSet(false, true)) {
+                gate.lock.withLock {
+                    gate.open--
+                    gate.released.signalAll()
+                }
+            }
+        }
+    }
+
+    /** Runs [operation] under a lease, failing with [closedMessage] once closing has begun. */
+    inline fun <T> withLease(
+        closedMessage: String,
+        operation: () -> T,
+    ): T = (tryAcquire() ?: error(closedMessage)).use { operation() }
+
+    /** Returns false when already closed; otherwise waits for open leases and returns true. */
+    fun closeAndAwait(): Boolean =
+        lock.withLock {
+            if (closed) return false
+            closed = true
+            while (open > 0) released.awaitUninterruptibly()
+            true
+        }
 }

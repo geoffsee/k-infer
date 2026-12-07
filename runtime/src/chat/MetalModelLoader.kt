@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.transformWhile
 import org.gsio.kkt.ModelLoadProgress
 import java.nio.file.Path
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -18,6 +19,7 @@ interface LocalModelLifecycle {
     fun cancelMetalLoad(): ModelLoadProgress
 }
 
+@Suppress("TooManyFunctions") // Retirement is part of the existing serialized load/close lifecycle.
 internal class MetalModelLoader(
     private val config: RuntimeConfig,
     initialTritonMetal: TritonMetalService?,
@@ -148,7 +150,9 @@ internal class MetalModelLoader(
 
     private fun unload(): String {
         invalidate()
-        tritonMetal.getAndSet(null)?.close()
+        // Detach immediately, but never block a settings caller that may also run generation
+        // continuations. The serialized loader owns teardown until existing leases drain.
+        tritonMetal.getAndSet(null)?.let(::retireService)
         loadedRemote.set(null)
         val message = "Cloud/echo backend selected; local Metal unloaded."
         publish(ModelLoadProgress(state = "skipped", stage = "done", message = message, percent = 100))
@@ -159,8 +163,19 @@ internal class MetalModelLoader(
         loadGeneration.incrementAndGet()
     }
 
+    internal fun retireService(retired: AutoCloseable) {
+        try {
+            loadExecutor.execute { retired.close() }
+        } catch (_: RejectedExecutionException) {
+            // Rejection happens only after shutdown, so this caller is the only close owner.
+            retired.close()
+        }
+    }
+
     fun close() {
-        loadExecutor.shutdownNow()
+        invalidate()
+        // Keep queued retirement tasks: shutdownNow would discard their only close owner.
+        loadExecutor.shutdown()
         tritonMetal.getAndSet(null)?.close()
         loadedRemote.set(null)
     }

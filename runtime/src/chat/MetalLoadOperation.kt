@@ -112,6 +112,7 @@ internal class MetalLoadOperation(
     }
 
     private fun ready(created: TritonMetalService) {
+        created.provisionedVersion = loader.loadedRemote.get()?.version ?: request.version
         loader.tritonMetal.set(created)
         val elapsed = builder.elapsedMs()
         loader.lastModelLoadMs.set(elapsed)

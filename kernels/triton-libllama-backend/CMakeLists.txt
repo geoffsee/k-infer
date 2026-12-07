@@ -6,7 +6,7 @@ find_package(nlohmann_json REQUIRED)
 find_path(LLAMA_INCLUDE_DIR llama.h REQUIRED)
 find_path(GGML_INCLUDE_DIR ggml.h REQUIRED)
 find_library(LLAMA_LIBRARY llama REQUIRED)
-add_library(triton_libllama SHARED backend.cc)
+add_library(triton_libllama SHARED backend.cc scheduler.cc)
 target_compile_definitions(triton_libllama PRIVATE _COMPILING_TRITONBACKEND=1)
 target_include_directories(triton_libllama PRIVATE "${TRITON_HOME}/include" "../triton-cuda-backend/src"
                           "${LLAMA_INCLUDE_DIR}" "${GGML_INCLUDE_DIR}")

@@ -57,7 +57,7 @@ parameters { key: "max_new_tokens" value: { string_value: "128" } }
 parameters { key: "temperature" value: { string_value: "0.0" } }
 ```
 
-For CUDA, change `backend` to `"cuda"` and supply a compatible LFM2 MoE checkpoint. `KIND_CPU` refers to Triton's custom-backend instance scheduling; the engine manages GPU execution internally.
+For CUDA, change `backend` to `"cuda"` and supply a compatible LFM2 MoE checkpoint. GGUF models use `backend: "libllama"`, which accepts [concurrency parameters](backends/cuda.md#concurrent-libllama-requests). `KIND_CPU` refers to Triton's custom-backend instance scheduling; the engine manages GPU execution internally.
 
 Triton `TYPE_STRING` maps to the runtime's BYTES tensor encoding. Scalar control tensors have shape `[1]`. Backend metrics are returned as a JSON string in `METRICS`.
 

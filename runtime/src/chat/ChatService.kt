@@ -4,7 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ConnectionHints
 import org.gsio.kkt.GenerationMetrics
@@ -18,6 +17,7 @@ import org.slf4j.LoggerFactory
  * Process-scoped chat facade. Session memory, generation, and asynchronous model loading
  * have separate owners so health and load progress remain usable during native calls.
  */
+@Suppress("TooManyFunctions") // The public facade and its internal model-naming variant share one lease path.
 class ChatService private constructor(
     val config: RuntimeConfig,
     private val cloud: CloudLlmClient,
@@ -141,16 +141,37 @@ class ChatService private constructor(
         maxTokens: Int = 96,
         temperature: Float = 0.2f,
         model: String? = null,
-    ): ChatResponse {
+    ): ChatResponse = generateWithModel(messages, maxTokens, temperature, model).response
+
+    /** Like [generateFromMessages], also naming the local model that generated the reply. */
+    internal suspend fun generateWithModel(
+        messages: List<Pair<String, String>>,
+        maxTokens: Int,
+        temperature: Float,
+        model: String?,
+    ): GeneratedReply {
         val localStore = config.modelStore != null && wantsMetal(config.snapshot())
         if (!localStore || model.isNullOrBlank() || model == "echo") {
-            return components.generation.generateFromMessages(messages, maxTokens, temperature)
+            return components.generation.generateFromMessages(messages, maxTokens, temperature, requestedModel = model)
         }
-        return selectionMutex.withLock {
-            val generation = awaitLocalModel(model, loader)
-            components.generation.generateFromMessages(messages, maxTokens, temperature).also {
-                check(loader.loadGeneration.get() == generation) { "Model selection changed during generation" }
+        selectionMutex.lock()
+        var selectionHeld = true
+        try {
+            awaitLocalModel(model, loader)
+            val metal =
+                metalOrNull()?.takeIf { matchesGenerationModel(it.modelName, it.provisionedVersion, model) }
+                    ?: error("Could not load `$model`: the model selection changed")
+            val lease = metal.tryGenerationLease() ?: error("Model selection changed before generation started")
+            return lease.use {
+                // Batching backends share the leased model; others keep generation exclusive.
+                if (metal.concurrentGeneration) {
+                    selectionMutex.unlock()
+                    selectionHeld = false
+                }
+                components.generation.generateFromMessages(messages, maxTokens, temperature, LeasedModel(metal, lease))
             }
+        } finally {
+            if (selectionHeld) selectionMutex.unlock()
         }
     }
 
@@ -195,10 +216,20 @@ class ChatService private constructor(
     }
 }
 
+/** Validate the requested version against the exact service that will be leased. */
+internal fun matchesGenerationModel(
+    name: String,
+    version: String?,
+    requested: String,
+): Boolean {
+    val (requestedName, requestedVersion) = splitModelRef(requested)
+    return name == requestedName && (requestedVersion == null || version == requestedVersion)
+}
+
 private suspend fun ChatService.awaitLocalModel(
     model: String,
     loader: MetalModelLoader,
-): Int {
+) {
     val (name, version) = splitModelRef(model)
     requireSafeModelSegment("id", name)
     version?.let { requireSafeModelSegment("version", it) }
@@ -208,7 +239,6 @@ private suspend fun ChatService.awaitLocalModel(
     } else if (metalOrNull() == null && loader.modelLoadProgress().state != "loading") {
         loader.requestMetalLoad(name, previous.modelRepositoryPath, "request")
     }
-    val generation = loader.loadGeneration.get()
     val load = loader.streamModelLoad().last()
     check(
         load.state == "ready" && metalOrNull()?.modelName == name &&
@@ -216,7 +246,6 @@ private suspend fun ChatService.awaitLocalModel(
     ) {
         load.error ?: "Could not load `$model`: ${load.message}"
     }
-    return generation
 }
 
 private class ChatComponents(
