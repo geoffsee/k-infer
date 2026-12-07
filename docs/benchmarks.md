@@ -7,7 +7,9 @@ Separate model loading, native inference, JNI round-trip time, and HTTP latency.
 | Metric | Meaning |
 | --- | --- |
 | `promptTokens`, `generatedTokens` | Backend token counts when available |
-| `ttftMs` | Backend time to first generated token, not first HTTP content chunk |
+| `ttftMs` | Backend enqueue-to-first-token time, including queue wait, not first HTTP content chunk |
+| `decode_ttft_ms` (raw libllama `METRICS`) | Admission-to-first-token time, excluding queue wait |
+| `queue_ms` (raw libllama `METRICS`) | Time a request waited for a sequence slot and KV tokens |
 | `totalMs` | Backend generation time |
 | `inputTokensPerSec`, `outputTokensPerSec` | Backend throughput metrics |
 | `jniRoundTripMs` | Runtime request/response round trip through JNI |
@@ -32,7 +34,7 @@ The curl duration includes HTTP and runtime work, not server startup. Record the
 
 ## GX10 libllama harness
 
-Run staged BF16 GGUF inference through the embedded JVM runtime and measure load time, prefill, decode, and JNI latency with the [GX10 benchmark runner](../kernels/triton-libllama-backend/bench/README.md).
+Run staged BF16 GGUF inference through the embedded JVM runtime and measure load time, prefill, decode, and JNI latency with the [GX10 benchmark runner](../kernels/triton-libllama-backend/bench/README.md). Its optional concurrency sweep measures overlapping requests at several `max_active_sequences` settings; see [concurrent libllama requests](backends/cuda.md#concurrent-libllama-requests) for the scheduler and its metrics.
 
 ## Native Metal harness
 

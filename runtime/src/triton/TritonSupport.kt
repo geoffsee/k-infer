@@ -2,6 +2,9 @@ package org.gsio.kkt.runtime
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 private const val TRITON_NANOS_PER_MILLI = 1_000_000.0
 
@@ -198,4 +201,48 @@ internal fun selectTritonModel(
         totalBytes,
     )
     return selection
+}
+
+/**
+ * Counts open leases on a closeable resource. Leases are shared: any number may be open at once.
+ * Closing refuses new leases and blocks until the open ones are released.
+ */
+internal class LeaseGate {
+    private val lock = ReentrantLock()
+    private val released = lock.newCondition()
+    private var open = 0
+    private var closed = false
+
+    val openLeases: Int get() = lock.withLock { open }
+
+    fun tryAcquire(): AutoCloseable? {
+        lock.withLock {
+            if (closed) return null
+            open++
+        }
+        val done = AtomicBoolean(false)
+        return AutoCloseable {
+            if (done.compareAndSet(false, true)) {
+                lock.withLock {
+                    open--
+                    released.signalAll()
+                }
+            }
+        }
+    }
+
+    /** Runs [operation] under a lease, failing with [closedMessage] once closing has begun. */
+    inline fun <T> withLease(
+        closedMessage: String,
+        operation: () -> T,
+    ): T = (tryAcquire() ?: error(closedMessage)).use { operation() }
+
+    /** Returns false when already closed; otherwise waits for open leases and returns true. */
+    fun closeAndAwait(): Boolean =
+        lock.withLock {
+            if (closed) return false
+            closed = true
+            while (open > 0) released.await()
+            true
+        }
 }

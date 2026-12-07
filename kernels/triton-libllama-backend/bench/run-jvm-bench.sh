@@ -10,6 +10,9 @@ runtime=$(realpath "$2")
 server=$(realpath "$3")
 gguf=$(realpath "$4")
 bench=$(cd "$(dirname "$0")" && pwd)
+results=${BENCH_RESULTS:-"$PWD/bench-results"}
+mkdir -p "$results"
+results=$(realpath "$results")
 rev=a105b192467c08611c1a00aec4f322bb947275ee
 cache=${BENCH_CACHE:-"${XDG_CACHE_HOME:-$HOME/.cache}/k-infer/llama-$rev"}
 mkdir -p "$cache"
@@ -42,6 +45,34 @@ ln -s "$gguf" repo/lfm3/1/model.gguf
 ln -s "$runtime/backends/cuda" backends/cuda
 cp backend/libtriton_libllama.so backends/libllama/
 jar xf "$server" BOOT-INF/lib
-javac -cp 'BOOT-INF/lib/*' -d . "$bench/LibLlamaBench.java"
+javac -cp 'BOOT-INF/lib/*' -d . "$bench/LibLlamaBench.java" "$bench/LibLlamaConcurrencyBench.java"
 TRITON_RUNTIME_DIR="$runtime" TRITON_BACKEND_DIR="$work/backends" \
   java --enable-native-access=ALL-UNNAMED -cp '.:BOOT-INF/lib/*' LibLlamaBench "$work/repo"
+for capacity in ${BENCH_CAPACITIES:-}; do
+  mkdir -p "cap$capacity/lfm3/1"
+  ln -s "$gguf" "cap$capacity/lfm3/1/model.gguf"
+  { cat "$bench/config.pbtxt"
+    echo "parameters { key: \"max_active_sequences\" value: { string_value: \"$capacity\" } }"
+    echo "parameters { key: \"max_queued_requests\" value: { string_value: \"${BENCH_REQUESTS:-64}\" } }"
+  } > "cap$capacity/lfm3/config.pbtxt"
+  for prompt in short long; do
+    echo "== max_active_sequences=$capacity prompt=$prompt"
+    baseline=()
+    if [[ "$capacity" != 1 ]]; then baseline=("$results/cap1-$prompt"); fi
+    TRITON_RUNTIME_DIR="$runtime" TRITON_BACKEND_DIR="$work/backends" \
+      java --enable-native-access=ALL-UNNAMED -cp '.:BOOT-INF/lib/*' LibLlamaConcurrencyBench \
+      "$work/cap$capacity" "${BENCH_REQUESTS:-64}" "$prompt" 128 sweep "$results/cap$capacity-$prompt" "${baseline[@]}"
+  done
+done
+if [[ "${BENCH_EXTRA_CHECKS:-0}" == 1 ]]; then
+  for capacity in 1 4; do
+    baseline=()
+    if [[ "$capacity" != 1 ]]; then baseline=("$results/cap1-late"); fi
+    TRITON_RUNTIME_DIR="$runtime" TRITON_BACKEND_DIR="$work/backends" \
+      java --enable-native-access=ALL-UNNAMED -cp '.:BOOT-INF/lib/*' LibLlamaConcurrencyBench \
+      "$work/cap$capacity" 12 short 128 late "$results/cap$capacity-late" "${baseline[@]}"
+  done
+  TRITON_RUNTIME_DIR="$runtime" TRITON_BACKEND_DIR="$work/backends" \
+    java --enable-native-access=ALL-UNNAMED -cp '.:BOOT-INF/lib/*' LibLlamaConcurrencyBench \
+    "$work/cap8" 500 short 128 soak "$results/cap8-soak" "$results/cap1-short"
+fi

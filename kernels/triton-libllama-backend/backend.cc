@@ -1,153 +1,174 @@
 #include <llama.h>
 
-#include <algorithm>
 #include <chrono>
-#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
+#include "scheduler.h"
 #include "triton_io.h"
 
 namespace {
 using namespace kinfer::triton_io;
+using kinfer::libllama::GenerationCallbacks;
+using kinfer::libllama::GenerationOutcome;
+using kinfer::libllama::Scheduler;
+using kinfer::libllama::SchedulerConfig;
+using kinfer::libllama::Status;
 using Clock = std::chrono::steady_clock;
-double elapsed(Clock::time_point start) {
-  return std::chrono::duration<double, std::milli>(Clock::now() - start)
-      .count();
-}
-struct Engine {
-  std::unique_ptr<llama_model, decltype(&llama_model_free)> model{
-      nullptr, llama_model_free};
-  std::unique_ptr<llama_context, decltype(&llama_free)> ctx{nullptr,
-                                                            llama_free};
-  std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch{
-      nullptr, llama_batch_ext_free};
+
+struct Instance {
+  std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
+  std::unique_ptr<Scheduler> scheduler;
   double load_ms = 0;
-  explicit Engine(const std::filesystem::path& path) {
-    auto start = Clock::now();
-    static std::once_flag init;
-    std::call_once(init, llama_backend_init);
-    if (!llama_supports_gpu_offload())
-      throw std::runtime_error("No GPU offload backend");
-    auto mp = llama_model_default_params();
-    mp.n_gpu_layers = -1;
-    model.reset(llama_model_load_from_file(path.c_str(), mp));
-    if (!model) throw std::runtime_error("Could not load " + path.string());
-    auto cp = llama_context_default_params();
-    cp.n_ctx = 4096;
-    cp.n_batch = 512;
-    cp.n_ubatch = 512;
-    ctx.reset(llama_init_from_model(model.get(), cp));
-    if (!ctx) throw std::runtime_error("Could not create llama context");
-    batch.reset(llama_batch_ext_init(ctx.get()));
-    if (!batch) throw std::runtime_error("Could not create llama batch");
-    load_ms = elapsed(start);
-  }
 
-  void decode(const llama_token* ids, int count, llama_pos start) {
-    llama_batch_ext_clear(batch.get());
-    for (int i = 0; i < count; ++i) {
-      const int index = llama_batch_ext_add_token(batch.get(), 0, ids[i]);
-      const llama_pos position = start + i;
-      if (index < 0 || !llama_batch_ext_set_pos(batch.get(), index, &position))
-        throw std::runtime_error("Could not populate llama batch");
-    }
-    if (!llama_batch_ext_set_output_logits(batch.get(), count - 1, true) ||
-        llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0)
-      throw std::runtime_error("Could not decode llama batch");
-  }
-
-  std::pair<std::string, std::string> generate(const std::string& prompt,
-                                               int limit, float temp) {
-    auto start = Clock::now();
-    if (limit <= 0 || !std::isfinite(temp) || temp < 0)
-      throw std::invalid_argument(
-          "Expected positive MAX_TOKENS and finite nonnegative TEMPERATURE");
-    if (prompt.size() > INT32_MAX)
-      throw std::invalid_argument("Prompt is too large to tokenize");
-    const auto* vocab = llama_model_get_vocab(model.get());
-    std::vector<llama_token> ids(llama_n_ctx(ctx.get()));
-    int n = llama_tokenize(vocab, prompt.data(), prompt.size(), ids.data(),
-                           ids.size(), true, true);
-    if (n <= 0 || size_t(n) + limit > ids.size())
-      throw std::invalid_argument(
-          "Prompt and MAX_TOKENS exceed context capacity");
-    llama_memory_clear(llama_get_memory(ctx.get()), true);
-    auto sampler =
-        std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>(
-            llama_sampler_chain_init(llama_sampler_chain_default_params()),
-            llama_sampler_free);
-    if (temp > 0) {
-      llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(temp));
-      llama_sampler_chain_add(sampler.get(),
-                              llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
-    } else {
-      llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());
-    }
-    auto prefill = Clock::now();
-    for (int i = 0; i < n; i += 512)
-      decode(ids.data() + i, std::min(512, n - i), i);
-    llama_synchronize(ctx.get());
-    const double prefill_ms = elapsed(prefill);
-    auto token = llama_sampler_sample(sampler.get(), ctx.get(), -1);
-    const double ttft = elapsed(start);
-    auto decode_start = Clock::now();
-    std::string reply;
-    int generated = 0, steps = 0;
-    while (generated < limit && !llama_vocab_is_eog(vocab, token)) {
-      char piece[256];
-      int len =
-          llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, true);
-      if (len < 0) {
-        std::string large(-len, '\0');
-        len = llama_token_to_piece(vocab, token, large.data(), large.size(), 0,
-                                   true);
-        if (len < 0) throw std::runtime_error("Token decoding failed");
-        reply.append(large.data(), len);
-      } else
-        reply.append(piece, len);
-      if (++generated == limit) break;
-      decode(&token, 1, n + generated - 1);
-      token = llama_sampler_sample(sampler.get(), ctx.get(), -1);
-      ++steps;
-    }
-    double decode_ms = elapsed(decode_start);
-    nlohmann::json metrics = {
-        {"load", {{"engine_total_ms", load_ms}}},
-        {"inference",
-         {{"prompt_tokens", n},
-          {"generated_tokens", generated},
-          {"decode_steps", steps},
-          {"ttft_ms", ttft},
-          {"prefill_gpu_ms", prefill_ms},
-          {"decode_ms", decode_ms},
-          {"total_ms", elapsed(start)},
-          {"input_tokens_per_sec", 1000 * n / prefill_ms},
-          {"output_tokens_per_sec", steps ? 1000 * steps / decode_ms : 0}}}};
-    return {reply, metrics.dump()};
+  ~Instance() {
+    // Fail outstanding requests while the model is still valid.
+    if (scheduler) scheduler->Stop();
+    scheduler.reset();
   }
 };
 
-TRITONSERVER_Error* infer(Engine& engine, TRITONBACKEND_Request* req,
-                          TRITONBACKEND_Response* resp) {
+TRITONSERVER_Error* ReadModelConfig(TRITONBACKEND_Model* model, nlohmann::json* out) {
+  TRITONSERVER_Message* message = nullptr;
+  RETURN_IF_ERR(TRITONBACKEND_ModelConfig(model, 1, &message));
+  const char* base = nullptr;
+  size_t size = 0;
+  auto* error = TRITONSERVER_MessageSerializeToJson(message, &base, &size);
+  if (!error) {
+    try {
+      *out = nlohmann::json::parse(base, base + size);
+    } catch (const std::exception& e) {
+      error = TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, e.what());
+    }
+  }
+  TRITONSERVER_ErrorDelete(TRITONSERVER_MessageDelete(message));
+  return error;
+}
+
+// Missing parameters keep their defaults; malformed ones fail the load.
+void ReadIntParameter(const nlohmann::json& config, const char* key, int* value) {
+  auto params = config.find("parameters");
+  if (params == config.end() || !params->contains(key)) return;
+  const auto& entry = (*params)[key];
+  if (!entry.contains("string_value"))
+    throw std::invalid_argument(std::string("parameter ") + key + " needs a string_value");
+  const auto text = entry["string_value"].get<std::string>();
+  size_t used = 0;
+  long long parsed = 0;
+  try {
+    parsed = std::stoll(text, &used);
+  } catch (const std::exception&) {
+    used = 0;
+  }
+  if (used != text.size() || text.empty() || parsed < INT32_MIN || parsed > INT32_MAX)
+    throw std::invalid_argument(std::string("parameter ") + key +
+                                " must be an integer, got '" + text + "'");
+  *value = static_cast<int>(parsed);
+}
+
+SchedulerConfig ParseSchedulerConfig(const nlohmann::json& config) {
+  SchedulerConfig result;
+  int queued_mib = static_cast<int>(result.max_queued_bytes >> 20);
+  ReadIntParameter(config, "max_active_sequences", &result.max_active_sequences);
+  ReadIntParameter(config, "max_queued_requests", &result.max_queued_requests);
+  ReadIntParameter(config, "max_queued_mib", &queued_mib);
+  ReadIntParameter(config, "max_sequence_tokens", &result.max_sequence_tokens);
+  ReadIntParameter(config, "context_tokens", &result.context_tokens);
+  ReadIntParameter(config, "batch_tokens", &result.batch_tokens);
+  if (queued_mib < 1) throw std::invalid_argument("parameter max_queued_mib must be >= 1");
+  result.max_queued_bytes = static_cast<size_t>(queued_mib) << 20;
+  if (auto error = result.Validate(); !error.empty()) throw std::invalid_argument(error);
+  return result;
+}
+
+TRITONSERVER_Error_Code ErrorCode(Status status) {
+  switch (status) {
+    case Status::InvalidArgument: return TRITONSERVER_ERROR_INVALID_ARG;
+    case Status::Unavailable: return TRITONSERVER_ERROR_UNAVAILABLE;
+    case Status::Cancelled: return TRITONSERVER_ERROR_CANCELLED;
+    default: return TRITONSERVER_ERROR_INTERNAL;
+  }
+}
+
+std::string MetricsJson(const GenerationOutcome& outcome, const Instance& instance) {
+  const auto& m = outcome.metrics;
+  const auto& c = instance.scheduler->config();
+  nlohmann::json metrics = {
+      {"load", {{"engine_total_ms", instance.load_ms}}},
+      {"inference",
+       {{"prompt_tokens", m.prompt_tokens},
+        {"generated_tokens", m.generated_tokens},
+        {"decode_steps", m.decode_steps},
+        {"queue_ms", m.queue_ms},
+        {"ttft_ms", m.ttft_ms},
+        {"decode_ttft_ms", m.decode_ttft_ms},
+        {"prefill_gpu_ms", m.prefill_ms},
+        {"decode_ms", m.decode_ms},
+        {"total_ms", m.total_ms},
+        {"input_tokens_per_sec", m.prefill_ms > 0 ? 1000 * m.prompt_tokens / m.prefill_ms : 0},
+        {"output_tokens_per_sec", m.decode_steps && m.decode_ms > 0 ? 1000 * m.decode_steps / m.decode_ms : 0}}},
+      {"scheduler",
+       {{"reserved_tokens", m.reserved_tokens},
+        {"peak_active_sequences", m.peak_active_sequences},
+        {"admission_order", m.admission_order},
+        {"enqueue_at_ms", m.enqueue_at_ms},
+        {"admission_at_ms", m.admission_at_ms},
+        {"first_token_at_ms", m.first_token_at_ms},
+        {"completion_at_ms", m.completion_at_ms},
+        {"max_active_sequences", c.max_active_sequences},
+        {"max_sequence_tokens", c.max_sequence_tokens},
+        {"context_tokens", instance.scheduler->context_tokens()}}}};
+  return metrics.dump();
+}
+
+void SendFinal(TRITONBACKEND_Request* request, TRITONBACKEND_Response* response,
+               TRITONSERVER_Error* error) {
+  TRITONSERVER_ErrorDelete(
+      TRITONBACKEND_ResponseSend(response, TRITONSERVER_RESPONSE_COMPLETE_FINAL, error));
+  TRITONSERVER_ErrorDelete(error);
+  TRITONSERVER_ErrorDelete(TRITONBACKEND_RequestRelease(request, TRITONSERVER_REQUEST_RELEASE_ALL));
+}
+
+void Enqueue(Instance& instance, TRITONBACKEND_Request* request, TRITONBACKEND_Response* response) {
   std::string prompt, error;
-  if (!ReadTritonStringInput(req, "PROMPT", &prompt, &error))
-    return TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, error.c_str());
+  if (!ReadTritonStringInput(request, "PROMPT", &prompt, &error))
+    return SendFinal(request, response,
+                     TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, error.c_str()));
   int limit = 128;
   float temperature = 0;
-  RETURN_IF_ERR(ReadOptionalScalarInput(req, "MAX_TOKENS", &limit));
-  RETURN_IF_ERR(ReadOptionalScalarInput(req, "TEMPERATURE", &temperature));
-  auto [reply, metrics] = engine.generate(prompt, limit, temperature);
-  if (IsOutputRequested(req, "REPLY"))
-    RETURN_IF_ERR(WriteTritonBytesOutput(resp, "REPLY", reply));
-  if (IsOutputRequested(req, "METRICS"))
-    RETURN_IF_ERR(WriteTritonBytesOutput(resp, "METRICS", metrics));
-  return nullptr;
+  TRITONSERVER_Error* input_error = ReadOptionalScalarInput(request, "MAX_TOKENS", &limit);
+  if (!input_error) input_error = ReadOptionalScalarInput(request, "TEMPERATURE", &temperature);
+  if (input_error) return SendFinal(request, response, input_error);
+
+  const bool want_reply = IsOutputRequested(request, "REPLY");
+  const bool want_metrics = IsOutputRequested(request, "METRICS");
+  GenerationCallbacks callbacks;
+  callbacks.cancelled = [request] {
+    bool cancelled = false;
+    if (auto* e = TRITONBACKEND_RequestIsCancelled(request, &cancelled)) {
+      TRITONSERVER_ErrorDelete(e);
+      return false;
+    }
+    return cancelled;
+  };
+  Instance* owner = &instance;
+  callbacks.on_complete = [owner, request, response, want_reply, want_metrics](GenerationOutcome&& outcome) {
+    TRITONSERVER_Error* result = nullptr;
+    if (outcome.status != Status::Ok) {
+      result = TRITONSERVER_ErrorNew(ErrorCode(outcome.status), outcome.message.c_str());
+    } else {
+      if (want_reply) result = WriteTritonBytesOutput(response, "REPLY", outcome.reply);
+      if (!result && want_metrics)
+        result = WriteTritonBytesOutput(response, "METRICS", MetricsJson(outcome, *owner));
+    }
+    SendFinal(request, response, result);
+  };
+  instance.scheduler->Submit(prompt, limit, temperature, std::move(callbacks));
 }
 }  // namespace
 
@@ -161,45 +182,67 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceInitialize(
   uint64_t version;
   RETURN_IF_ERR(TRITONBACKEND_ModelRepository(model, &type, &path));
   RETURN_IF_ERR(TRITONBACKEND_ModelVersion(model, &version));
+  nlohmann::json config;
+  RETURN_IF_ERR(ReadModelConfig(model, &config));
   try {
-    auto engine = std::make_unique<Engine>(
-        std::filesystem::path(path) / std::to_string(version) / "model.gguf");
-    RETURN_IF_ERR(TRITONBACKEND_ModelInstanceSetState(inst, engine.get()));
-    engine.release();
+    const auto start = Clock::now();
+    const auto scheduler_config = ParseSchedulerConfig(config);
+    static std::once_flag init;
+    std::call_once(init, llama_backend_init);
+    if (!llama_supports_gpu_offload()) throw std::runtime_error("No GPU offload backend");
+    const auto file = std::filesystem::path(path) / std::to_string(version) / "model.gguf";
+    auto instance = std::make_unique<Instance>();
+    auto params = llama_model_default_params();
+    params.n_gpu_layers = -1;
+    instance->model.reset(llama_model_load_from_file(file.c_str(), params));
+    if (!instance->model) throw std::runtime_error("Could not load " + file.string());
+    instance->scheduler = std::make_unique<Scheduler>(instance->model.get(), scheduler_config);
+    instance->load_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    const auto& c = instance->scheduler->config();
+    const auto message = "libllama scheduler: max_active_sequences=" + std::to_string(c.max_active_sequences) +
+                         " max_sequence_tokens=" + std::to_string(c.max_sequence_tokens) +
+                         " context_tokens=" + std::to_string(instance->scheduler->context_tokens()) +
+                         " max_queued_requests=" + std::to_string(c.max_queued_requests) +
+                         " batch_tokens=" + std::to_string(c.batch_tokens);
+    TRITONSERVER_LogMessage(TRITONSERVER_LOG_INFO, __FILE__, __LINE__, message.c_str());
+    RETURN_IF_ERR(TRITONBACKEND_ModelInstanceSetState(inst, instance.get()));
+    instance.release();
     return nullptr;
+  } catch (const std::invalid_argument& e) {
+    return TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, e.what());
   } catch (const std::exception& e) {
     return TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INTERNAL, e.what());
   }
 }
+
 TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceFinalize(
     TRITONBACKEND_ModelInstance* inst) {
   void* state;
   RETURN_IF_ERR(TRITONBACKEND_ModelInstanceState(inst, &state));
-  delete static_cast<Engine*>(state);
+  delete static_cast<Instance*>(state);
   return nullptr;
 }
+
+// Requests are handed to the scheduler and released when it completes them,
+// so this returns without waiting for generation.
 TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceExecute(
-    TRITONBACKEND_ModelInstance* inst, TRITONBACKEND_Request** reqs,
-    uint32_t count) {
+    TRITONBACKEND_ModelInstance* inst, TRITONBACKEND_Request** reqs, uint32_t count) {
   void* state;
   RETURN_IF_ERR(TRITONBACKEND_ModelInstanceState(inst, &state));
+  auto& instance = *static_cast<Instance*>(state);
   for (uint32_t i = 0; i < count; ++i) {
-    TRITONBACKEND_Response* resp = nullptr;
-    auto* err = TRITONBACKEND_ResponseNew(&resp, reqs[i]);
-    if (!err) {
-      try {
-        err = infer(*static_cast<Engine*>(state), reqs[i], resp);
-      } catch (const std::invalid_argument& e) {
-        err = TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, e.what());
-      } catch (const std::exception& e) {
-        err = TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INTERNAL, e.what());
-      }
-      TRITONSERVER_ErrorDelete(TRITONBACKEND_ResponseSend(
-          resp, TRITONSERVER_RESPONSE_COMPLETE_FINAL, err));
+    TRITONBACKEND_Response* response = nullptr;
+    if (auto* err = TRITONBACKEND_ResponseNew(&response, reqs[i])) {
+      TRITONSERVER_LogMessage(TRITONSERVER_LOG_ERROR, __FILE__, __LINE__, TRITONSERVER_ErrorMessage(err));
+      TRITONSERVER_ErrorDelete(err);
+      TRITONSERVER_ErrorDelete(TRITONBACKEND_RequestRelease(reqs[i], TRITONSERVER_REQUEST_RELEASE_ALL));
+      continue;
     }
-    TRITONSERVER_ErrorDelete(err);
-    TRITONSERVER_ErrorDelete(TRITONBACKEND_RequestRelease(
-        reqs[i], TRITONSERVER_REQUEST_RELEASE_ALL));
+    try {
+      Enqueue(instance, reqs[i], response);
+    } catch (const std::exception& e) {
+      SendFinal(reqs[i], response, TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INTERNAL, e.what()));
+    }
   }
   return nullptr;
 }

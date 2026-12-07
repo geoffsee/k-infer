@@ -67,3 +67,57 @@ See [benchmarks](../benchmarks.md) and [troubleshooting](../troubleshooting.md).
 A Linux CUDA bundle can include the in-process `libllama` backend alongside `cuda`. Add the llama and ggml headers and `lib/libllama.so.1` to the verified SDK and pin the runtime libraries in the native dependency lock. A lock containing `lib/libllama.so.1` enables the backend during compilation and packaging. The packager verifies and relocates the shared libraries with the rest of the dependency closure.
 
 Publish a k-infer model artifact with `backend: "libllama"` in its Triton configuration and a GGUF at `1/model.gguf`. A chat completion naming the published model resolves and caches the artifact through the model store. The GX10 has been tested with LFM3-1.7B BF16.
+
+## Concurrent libllama requests
+
+The libllama backend schedules overlapping chat requests itself. A single worker thread owns the llama context and decodes every active request together, one token per request per step (continuous batching). Each request has its own sequence ID, sampler, and positions. A request that arrives while others are decoding joins at the next step if a slot and enough tokens are free. Batching applies only to `backend: "libllama"`. The first-party `cuda` engine and other backends still run one request at a time.
+
+Set these optional parameters in the model's `config.pbtxt`, as `string_value` integers:
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `max_active_sequences` | `8` | Requests decoded together (`n_seq_max`), 1 to 256 |
+| `max_queued_requests` | `32` | Requests waiting for admission; `0` disables the queue |
+| `max_queued_mib` | `64` | Cap on memory held by queued, tokenized prompts |
+| `max_sequence_tokens` | `4096` | Positive per-request limit on prompt plus `MAX_TOKENS`, no larger than `context_tokens` |
+| `context_tokens` | `max_sequence_tokens × max_active_sequences` | Total tokens in the shared KV pool (`n_ctx`) |
+| `batch_tokens` | `512` | Tokens per decode step, shared by decode and chunked prefill; at least `max_active_sequences` |
+
+```protobuf
+parameters { key: "max_active_sequences" value: { string_value: "8" } }
+```
+
+The backend rejects impossible settings at load time. It also checks that the llama context it gets reports the configured `n_ctx`, per-sequence context, `n_seq_max`, and batch size, and fails the load if any value is smaller.
+
+### Admission and reservation
+
+All active requests share one KV pool (`kv_unified`). Admission reserves the request's prompt tokens plus its `MAX_TOKENS`. The `MAX_TOKENS` value is the one the request carries. When a request omits the tensor, the backend uses 128. The OpenAI-compatible endpoints send `max_tokens` (or `max_completion_tokens`, or `max_output_tokens`) and default to 96 when the client omits it. `TritonMetalService.generate` also defaults to 96.
+
+A request is admitted when a sequence slot is free and the unreserved pool covers its reservation. Admission is strictly FIFO. A request waiting for free tokens is never passed by later, smaller ones. Tokens return to the pool when a request finishes, fails, or is cancelled.
+
+At the defaults the pool is exactly 8 × 4096 = 32768 tokens, and no request can reserve more than 4096. The pool therefore behaves like eight fixed 4096-token slots, and every single request keeps the 4096-token capacity it had before batching. Setting `context_tokens` below `max_sequence_tokens × max_active_sequences` lets more short requests run at once than the pool could hold at full length. Long requests then wait for tokens instead of slots.
+
+Requests over `max_sequence_tokens` fail with the existing invalid-argument error. When the queue is full, a new request fails immediately with Triton `UNAVAILABLE` ("Server is at capacity"). Queue time counts against the runtime's existing 180-second generation timeout. A timed-out or cancelled caller cancels its Triton request, which frees its slot or queue entry.
+
+### Leases, switching, and shutdown
+
+The runtime gives libllama models shared generation leases, so several HTTP requests for the same model run at the same time. Other backends keep exclusive leases. Model selection and loading stay serialized. Switching models or backends does not stop requests already generating: the old service closes only after its leases are released. If the native model unloads with work outstanding, every queued and active request receives exactly one `UNAVAILABLE` response ("The model is unloading"). Responses and usage metering name the model that generated them.
+
+### Metrics
+
+`METRICS` reports `ttft_ms` from enqueue to the first sampled token, preserving its original meaning. `decode_ttft_ms` runs from admission to the first sampled token, and `queue_ms` runs from enqueue to admission, so `ttft_ms = queue_ms + decode_ttft_ms`. The `scheduler` object includes `reserved_tokens`, `peak_active_sequences`, `admission_order`, and the effective capacity settings. Its `enqueue_at_ms`, `admission_at_ms`, `first_token_at_ms`, and `completion_at_ms` are native steady-clock timestamps, comparable within a process only, not wall-clock dates. `prefill_gpu_ms` runs from the first prompt batch to the first sampled token and includes decode steps shared with other requests. `total_ms` runs from enqueue to the final token. Responses are not streamed, so a client sees its first content only when the whole reply arrives, after `total_ms`.
+
+### GX10 capacity sweep
+
+Fresh JVM processes on GX10 (GB10, LFM3-1.7B BF16, pinned llama.cpp `a105b19`), 64 requests per case, `MAX_TOKENS=128`, queue capacity 64, and a 4096-token per-sequence limit. The shared pool was `4096 × max_active_sequences`; the prefill budget was 512. These are aggregate generated tokens per wall-clock second, including queueing and prefill, not isolated decode throughput.
+
+| Active capacity | Short tok/s | Near-limit tok/s | Short internal TTFT p50 | Near-limit internal TTFT p50 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 68.5 | 59.0 | 4.7 ms | 261 ms |
+| 2 | 122.6 | 95.0 | 21 ms | 543 ms |
+| 4 | 233.5 | 132.9 | 23 ms | 1.3 s |
+| 8 | 424.8 | 175.2 | 52 ms | 2.6 s |
+| 16 | 703.8 | 189.4 | 136 ms | 6.2 s |
+| 32 | 1090.0 | 213.2 | 182 ms | 11.6 s |
+
+All sweep requests completed without failures. Capacity 8 is the default compromise: near-limit throughput gains diminish beyond it while internal TTFT continues to rise. Short prompts can benefit from higher capacities. Internal TTFT excludes queue wait and is not client-visible first-response latency; these non-streaming endpoints return content only at completion.

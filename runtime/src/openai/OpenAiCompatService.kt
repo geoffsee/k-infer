@@ -158,7 +158,8 @@ class OpenAiCompatService(
 
         val maxTokens = request.maxOutputTokens ?: DEFAULT_MAX_TOKENS
         val temperature = (request.temperature ?: DEFAULT_TEMPERATURE).toFloat()
-        val result = chat.generateFromMessages(messages, maxTokens, temperature, model)
+        val generated = chat.generateWithModel(messages, maxTokens, temperature, model)
+        val result = generated.response
         val id = "resp_${UUID.randomUUID().toString().replace("-", "").take(RESPONSE_ID_LENGTH)}"
         val created = System.currentTimeMillis() / MILLIS_PER_SECOND
         val promptTokens = result.metrics?.promptTokens ?: estimateResponseTokens(messages.joinToString(" ") { it.second })
@@ -167,7 +168,7 @@ class OpenAiCompatService(
             OpenAiResponseObject(
                 id = id,
                 createdAt = created,
-                model = model,
+                model = generated.localModel ?: model,
                 status = "completed",
                 output =
                     listOf(
