@@ -103,6 +103,25 @@ class RuntimeConfigTest {
     }
 
     @Test
+    fun recognizesGgufWeightsWithoutASeparateTokenizerFile() {
+        val root = Files.createTempDirectory("gguf-weights")
+        try {
+            val config =
+                RuntimeConfig(
+                    initialBackend = PreferredBackend.Echo,
+                    initialModelName = "embed",
+                    initialModelRepositoryPath = root.toString(),
+                )
+            val version = Files.createDirectories(root.resolve("embed/1"))
+            assertFalse(config.hasModelWeights())
+            Files.write(version.resolve("model.gguf"), byteArrayOf(1, 2, 3))
+            assertTrue(config.hasModelWeights())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun cloudAndEchoNeverProvisionNativeBackend() {
         for (backend in listOf(PreferredBackend.OpenAI, PreferredBackend.Groq, PreferredBackend.Echo)) {
             assertFalse(RuntimeConfig(initialBackend = backend).hasMetalBackend())

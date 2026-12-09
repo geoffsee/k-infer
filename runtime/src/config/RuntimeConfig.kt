@@ -157,12 +157,14 @@ class RuntimeConfig
             modelRoot: Path = modelRoot(),
         ): Boolean {
             val versionDir = modelRoot.resolve(modelName).resolve("1")
-            val hasTokenizer = Files.isRegularFile(versionDir.resolve("tokenizer.json"))
-            if (!Files.isDirectory(versionDir) || !hasTokenizer) return false
-            return Files.isRegularFile(versionDir.resolve("model.safetensors")) ||
-                Files.list(versionDir).use { stream ->
-                    stream.anyMatch { it.fileName.toString().endsWith(".safetensors") }
-                }
+            if (!Files.isDirectory(versionDir)) return false
+            return Files.isRegularFile(versionDir.resolve("model.gguf")) ||
+                (
+                    Files.isRegularFile(versionDir.resolve("tokenizer.json")) &&
+                        Files.list(versionDir).use { stream ->
+                            stream.anyMatch { Files.isRegularFile(it) && it.fileName.toString().endsWith(".safetensors") }
+                        }
+                )
         }
 
         fun hasMetalBackend(): Boolean {

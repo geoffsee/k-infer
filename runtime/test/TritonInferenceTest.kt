@@ -3,7 +3,9 @@ package org.gsio.kkt.runtime
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class TritonInferenceTest {
     @Test
@@ -14,6 +16,19 @@ class TritonInferenceTest {
     @Test
     fun closingAnEmptyInputSetReleasesNothing() {
         TritonRequestInputs().close()
+    }
+
+    @Test
+    fun modelOutputDetectionSelectsEmbeddingAndChatWarmups() {
+        val outputs =
+            readableModelOutputNames {
+                """{"output":[{"name":"EMBEDDING","data_type":"TYPE_FP32"},{"name":"REPLY","data_type":"TYPE_STRING"}]}"""
+            }
+        assertEquals(setOf("EMBEDDING", "REPLY"), outputs)
+        assertTrue("EMBEDDING" in outputs.orEmpty())
+        assertTrue("REPLY" in outputs.orEmpty())
+        assertFalse("REPLY" in readableModelOutputNames { """{"output":[{"name":"EMBEDDING"}]}""" }.orEmpty())
+        assertNull(readableModelOutputNames { "not json" })
     }
 
     @Test
