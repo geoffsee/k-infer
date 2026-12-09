@@ -134,7 +134,7 @@ class OpenAiCompatService(
                             listOf(
                                 OpenAiChatChunkChoice(
                                     delta = OpenAiChatDelta(),
-                                    finishReason = "stop",
+                                    finishReason = finishReasonFor(result.metrics?.generatedTokens, maxTokens),
                                 ),
                             ),
                     ),
@@ -163,7 +163,7 @@ class OpenAiCompatService(
         val id = "resp_${UUID.randomUUID().toString().replace("-", "").take(RESPONSE_ID_LENGTH)}"
         val created = System.currentTimeMillis() / MILLIS_PER_SECOND
         val promptTokens = result.metrics?.promptTokens ?: estimateResponseTokens(messages.joinToString(" ") { it.second })
-        val completionTokens = result.metrics?.generatedTokens ?: estimateResponseTokens(result.reply)
+        val completionTokens = completionTokensFor(result.metrics?.generatedTokens, result.reply, maxTokens)
         val obj =
             OpenAiResponseObject(
                 id = id,

@@ -41,6 +41,8 @@ class S3ModelArtifactStore(
             }
         }
         return found
+            // Loading rejects ids and versions that are not single safe segments, so listing hides them.
+            .filter { isSafeModelSegment(it.id) && (it.version == null || isSafeModelSegment(it.version)) }
             .filter { modelId == null || it.id == modelId }
             .sortedWith(
                 compareBy({ it.ref }, { it.snapshot }),

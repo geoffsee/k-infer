@@ -87,7 +87,8 @@ class S3ModelArtifactStoreTest {
         ModelStoreConfig.run {
             S3ModelArtifactStore(config()).use { store ->
                 val listed = kotlinx.coroutines.runBlocking { store.listModels() }
-                assertEquals(listOf(StoredModel("org/repo", "revision", true), StoredModel("tiny", "1.0.0")), listed)
+                // The namespaced key stays unlisted because loading refuses ids containing '/'.
+                assertEquals(listOf(StoredModel("tiny", "1.0.0")), listed)
                 val parsed =
                     kotlinx.coroutines.runBlocking {
                         ModelArtifacts.parseManifest(store.manifest("tiny", "1.0.0"))

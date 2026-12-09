@@ -28,8 +28,9 @@ internal class ChatGeneration(
         requestedModel: String? = null,
     ): GeneratedReply {
         val snap = config.snapshot()
-        if (leased == null) loadingMessage(snap)?.let { error(it) }
-        val backend = if (leased != null) ChatBackend.Metal else ChatBackend.resolve(snap, loader.tritonMetal.get() != null)
+        val explicitEcho = requestedModel?.trim() == ECHO_MODEL_ID
+        if (leased == null && !explicitEcho) loadingMessage(snap)?.let { error(it) }
+        val backend = selectBackend(snap, leased, explicitEcho)
         val metal =
             leased?.service ?: if (backend == ChatBackend.Metal) {
                 loader.tritonMetal.get() ?: error("Metal backend selected but no model is loaded.")
@@ -59,6 +60,20 @@ internal class ChatGeneration(
         )
         return GeneratedReply(response, metal?.modelName)
     }
+
+    private fun selectBackend(
+        snap: RuntimeConfig.State,
+        leased: LeasedModel?,
+        explicitEcho: Boolean,
+    ): ChatBackend =
+        when {
+            leased != null -> ChatBackend.Metal
+
+            // The reserved echo id is a backend selection, not a name for the loaded model.
+            explicitEcho -> ChatBackend.Echo
+
+            else -> ChatBackend.resolve(snap, loader.tritonMetal.get() != null)
+        }
 
     // Streaming is a user-facing error boundary; provider/JNI exceptions become actionable events.
     @Suppress("TooGenericExceptionCaught")

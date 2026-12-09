@@ -86,3 +86,19 @@ internal const val MILLIS_PER_SECOND = 1000
 internal const val CHARS_PER_TOKEN = 4
 
 internal fun estimateTokens(text: String): Int = (text.length / CHARS_PER_TOKEN).coerceAtLeast(1)
+
+/**
+ * Reported completion tokens. Backend counts already include any thinking section and stay
+ * within the limit; the character estimate used without metrics is capped to the same limit.
+ */
+internal fun completionTokensFor(
+    generatedTokens: Int?,
+    reply: String,
+    maxTokens: Int,
+): Int = (generatedTokens ?: estimateTokens(reply)).coerceAtMost(maxTokens)
+
+/** Only a backend-reported count proves the token limit stopped generation. */
+internal fun finishReasonFor(
+    generatedTokens: Int?,
+    maxTokens: Int,
+): String = if (generatedTokens != null && generatedTokens >= maxTokens) "length" else "stop"

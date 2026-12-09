@@ -151,7 +151,7 @@ class ChatService private constructor(
         model: String?,
     ): GeneratedReply {
         val localStore = config.modelStore != null && wantsMetal(config.snapshot())
-        if (!localStore || model.isNullOrBlank() || model == "echo") {
+        if (!localStore || model.isNullOrBlank() || model.trim() == ECHO_MODEL_ID) {
             return components.generation.generateFromMessages(messages, maxTokens, temperature, requestedModel = model)
         }
         selectionMutex.lock()
