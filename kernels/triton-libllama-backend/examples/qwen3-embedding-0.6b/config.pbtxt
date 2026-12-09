@@ -1,0 +1,15 @@
+name: "qwen3-embedding-0.6b"
+backend: "libllama"
+max_batch_size: 0
+input [
+  { name: "PROMPT" data_type: TYPE_STRING dims: [ 1 ] }
+]
+output [
+  { name: "EMBEDDING" data_type: TYPE_FP32 dims: [ 1024 ] }
+]
+instance_group [ { count: 1 kind: KIND_CPU } ]
+parameters { key: "task" value: { string_value: "embed" } }
+parameters { key: "max_active_sequences" value: { string_value: "1" } }
+parameters { key: "max_sequence_tokens" value: { string_value: "32768" } }
+parameters { key: "context_tokens" value: { string_value: "32768" } }
+parameters { key: "batch_tokens" value: { string_value: "512" } }

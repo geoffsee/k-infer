@@ -93,12 +93,18 @@ internal class MetalLoadOperation(
         )
         return try {
             runBlocking {
-                created.generateWithMetrics(
-                    promptOrChatMl = "<|im_start|>user\nping<|im_end|>\n<|im_start|>assistant\n",
-                    maxTokens = 1,
-                    temperature = 0.0f,
-                    includeMetrics = false,
-                )
+                if (created.supportsEmbeddings) created.embed(listOf("warmup"))
+                if (created.supportsChatGeneration) {
+                    created.generateWithMetrics(
+                        promptOrChatMl = "<|im_start|>user\nping<|im_end|>\n<|im_start|>assistant\n",
+                        maxTokens = 1,
+                        temperature = 0.0f,
+                        includeMetrics = false,
+                    )
+                }
+                check(created.supportsEmbeddings || created.supportsChatGeneration) {
+                    "Model config declares neither EMBEDDING nor REPLY output"
+                }
             }
             true
         } catch (error: Throwable) {

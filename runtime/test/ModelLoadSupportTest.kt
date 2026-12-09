@@ -14,12 +14,12 @@ class ModelLoadSupportTest {
         try {
             assertEquals(ModelWeightInventory.Inventory(0, emptyMap()), ModelWeightInventory.scan(root, "missing"))
             val version = Files.createDirectories(root.resolve("model/1"))
-            val included = listOf("weights.SAFETENSORS", "tokenizer.json", "config.json", "model.index.json")
+            val included = listOf("weights.SAFETENSORS", "tokenizer.json", "config.json", "model.index.json", "model.GGUF")
             included.forEach { Files.write(version.resolve(it), byteArrayOf(1, 2, 3)) }
             Files.writeString(version.resolve("README.md"), "ignored")
             Files.createDirectories(version.resolve("subdir.safetensors"))
             val inventory = ModelWeightInventory.scan(root, "model")
-            assertEquals(12L, inventory.totalBytes)
+            assertEquals(15L, inventory.totalBytes)
             assertEquals(included.associateWith { 3L }, inventory.files)
         } finally {
             root.toFile().deleteRecursively()

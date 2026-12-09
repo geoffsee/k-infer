@@ -58,7 +58,7 @@ Use the actual model ID. `K_INFER_BACKEND=cuda` is not an accepted preference; `
 
 No Kotlin/JNI transport change is needed when switching between installed Metal and CUDA models. Legacy class names and health labels may still say Metal on Linux.
 
-Chat and embeddings use the LFM2 MoE engine. Image tasks return unsupported. For reasoning checkpoints, allow enough output tokens to reach the visible answer.
+The first-party CUDA engine supports LFM2 MoE chat and embeddings. GGUF chat and embedding tasks use the separately configured `libllama` backend. Image tasks return unsupported. For reasoning checkpoints, allow enough output tokens to reach the visible answer.
 
 See [benchmarks](../benchmarks.md) and [troubleshooting](../troubleshooting.md).
 
@@ -67,6 +67,25 @@ See [benchmarks](../benchmarks.md) and [troubleshooting](../troubleshooting.md).
 A Linux CUDA bundle can include the in-process `libllama` backend alongside `cuda`. Add the llama and ggml headers and `lib/libllama.so.1` to the verified SDK and pin the runtime libraries in the native dependency lock. A lock containing `lib/libllama.so.1` enables the backend during compilation and packaging. The packager verifies and relocates the shared libraries with the rest of the dependency closure.
 
 Publish a k-infer model artifact with `backend: "libllama"` in its Triton configuration and a GGUF at `1/model.gguf`. A chat completion naming the published model resolves and caches the artifact through the model store. The GX10 has been tested with LFM3-1.7B BF16.
+
+## Qwen3-Embedding-0.6B GGUF
+
+The in-process `libllama` backend also supports last-token embeddings from GGUF models. Convert the public `Qwen/Qwen3-Embedding-0.6B` checkpoint to F16 with the pinned llama.cpp `convert_hf_to_gguf.py`, then place `model.gguf` in `qwen3-embedding-0.6b/1/`. The sample Triton config is [`kernels/triton-libllama-backend/examples/qwen3-embedding-0.6b/config.pbtxt`](../../kernels/triton-libllama-backend/examples/qwen3-embedding-0.6b/config.pbtxt); adjust the model name and context limits to match the files and deployment.
+
+Load that model as the active local model (for example, set `TRITON_MODEL_REPOSITORY` and `TRITON_MODEL_NAME=qwen3-embedding-0.6b`) and use the existing `POST /v1/embeddings` endpoint. It returns 1024-dimensional, L2-normalized vectors. The request's `model` field should name the already-loaded model; it does not switch the local model by itself.
+
+Inputs are tokenized as provided. For retrieval queries, prepend the Qwen3 query instruction exactly, followed by a newline and `Query:`; documents use no prefix:
+
+```text
+Instruct: Given a web search query, retrieve relevant passages that answer the query
+Query:
+```
+
+Pass the text after this prefix as part of the same input string. The backend uses the GGUF tokenizer's special-token settings, including its configured EOS token; do not add BOS/EOS tokens or wrap the text in a chat template. See the sample config for the `PROMPT`/`EMBEDDING` tensor contract and `task=embed` setting. Inputs longer than the configured context are rejected by Triton as invalid arguments; the current HTTP adapter wraps native inference failures in HTTP 501 (`embeddings_unavailable`).
+
+A model can declare both chat and embedding outputs, but each Triton request must select one path: `EMBEDDING`, or `REPLY` and/or `METRICS`. Selecting `EMBEDDING` together with either chat output returns `INVALID_ARG`, not a partial successful response. On dual-output models, explicitly select outputs; omitting the output selection requests all declared outputs and is therefore rejected.
+
+To run the native output-contract regression, configure the backend build with `-DLIBLLAMA_BUILD_OUTPUT_TEST=ON`, build it, and run `libllama_output_test MODEL_REPO BACKEND_DIR DUAL_MODEL_NAME`. Supply a GGUF chat-capable model whose config declares `REPLY`, `METRICS`, and `EMBEDDING`, a `PROMPT` input, and an optional `MAX_TOKENS` input. The test uses embedded Triton (no listening port), checks mixed-output rejection and separate inference paths, and verifies one final response and request release per case.
 
 ## Concurrent libllama requests
 

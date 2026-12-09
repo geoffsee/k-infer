@@ -3,6 +3,7 @@ package org.gsio.kkt.runtime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.bytedeco.javacpp.BytePointer
@@ -194,6 +195,10 @@ class TritonMetalService(
      */
     val concurrentGeneration: Boolean
 
+    /** Output contracts declared by the loaded Triton model, used to select startup warmups. */
+    val supportsEmbeddings: Boolean
+    val supportsChatGeneration: Boolean
+
     init {
         report("jni", "Loading native Triton bindings…", TRITON_PERCENT_JNI)
         jniLoaderMs = nativeLoadMs
@@ -263,6 +268,9 @@ class TritonMetalService(
             "TRITONSERVER_ResponseAllocatorNew",
         )
         allocator = alloc
+        val outputs = modelOutputNames(server, modelName)
+        supportsEmbeddings = outputs?.contains("EMBEDDING") == true
+        supportsChatGeneration = outputs == null || outputs.contains("REPLY")
         concurrentGeneration = schedulesConcurrently(server, modelName)
 
         logger.info(
@@ -521,6 +529,37 @@ private val modelConfigJson = Json { ignoreUnknownKeys = true }
 
 /** Backends whose Triton model instance schedules overlapping requests itself. */
 private val CONCURRENT_BACKENDS = setOf("libllama")
+
+private fun modelOutputNames(
+    server: TRITONSERVER_Server,
+    modelName: String,
+): Set<String>? {
+    val message = TRITONSERVER_Message()
+    TRITONSERVER_ServerModelConfig(server, modelName, -1L, 1, message)?.let {
+        TRITONSERVER_ErrorDelete(it)
+        return null
+    }
+    try {
+        return readableModelOutputNames {
+            val base = BytePointer()
+            val size = SizeTPointer(1)
+            checkTriton(TRITONSERVER_MessageSerializeToJson(message, base, size), "MessageSerializeToJson")
+            ByteArray(size.get(0).toInt()).also { base.limit(size.get(0)).get(it) }.decodeToString()
+        }
+    } finally {
+        TRITONSERVER_MessageDelete(message)?.let { TRITONSERVER_ErrorDelete(it) }
+    }
+}
+
+internal fun readableModelOutputNames(read: () -> String): Set<String>? =
+    try {
+        val outputs = modelConfigJson.parseToJsonElement(read()).jsonObject["output"]?.jsonArray
+        outputs?.mapNotNull { output -> output.jsonObject["name"]?.jsonPrimitive?.content }?.toSet() ?: emptySet()
+    } catch (_: IllegalStateException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
 
 private fun schedulesConcurrently(
     server: TRITONSERVER_Server,

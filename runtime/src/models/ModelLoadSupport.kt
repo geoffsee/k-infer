@@ -43,7 +43,8 @@ object ModelWeightInventory {
                 val name = path.fileName.toString()
                 val lower = name.lowercase()
                 val metadata = lower in setOf("tokenizer.json", "config.json")
-                if (metadata || lower.endsWith(".safetensors") || lower.endsWith(".index.json")) {
+                val artifact = listOf(".safetensors", ".index.json", ".gguf").any(lower::endsWith)
+                if (metadata || artifact) {
                     files[name] = Files.size(path)
                 }
             }
