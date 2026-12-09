@@ -11,3 +11,10 @@ target_compile_definitions(triton_libllama PRIVATE _COMPILING_TRITONBACKEND=1)
 target_include_directories(triton_libllama PRIVATE "${TRITON_HOME}/include" "../triton-cuda-backend/src"
                           "${LLAMA_INCLUDE_DIR}" "${GGML_INCLUDE_DIR}")
 target_link_libraries(triton_libllama PRIVATE "${LLAMA_LIBRARY}" nlohmann_json::nlohmann_json "${TRITON_HOME}/lib/libtritonserver.so")
+
+option(LIBLLAMA_BUILD_OUTPUT_TEST "Build the live Triton output-contract regression" OFF)
+if(LIBLLAMA_BUILD_OUTPUT_TEST)
+  add_executable(libllama_output_test test/output_test.cc)
+  target_include_directories(libllama_output_test PRIVATE "${TRITON_HOME}/include")
+  target_link_libraries(libllama_output_test PRIVATE "${TRITON_HOME}/lib/libtritonserver.so")
+endif()

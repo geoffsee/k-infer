@@ -83,6 +83,10 @@ Query:
 
 Pass the text after this prefix as part of the same input string. The backend uses the GGUF tokenizer's special-token settings, including its configured EOS token; do not add BOS/EOS tokens or wrap the text in a chat template. See the sample config for the `PROMPT`/`EMBEDDING` tensor contract and `task=embed` setting. Inputs longer than the configured context are rejected by Triton as invalid arguments; the current HTTP adapter wraps native inference failures in HTTP 501 (`embeddings_unavailable`).
 
+A model can declare both chat and embedding outputs, but each Triton request must select one path: `EMBEDDING`, or `REPLY` and/or `METRICS`. Selecting `EMBEDDING` together with either chat output returns `INVALID_ARG`, not a partial successful response. On dual-output models, explicitly select outputs; omitting the output selection requests all declared outputs and is therefore rejected.
+
+To run the native output-contract regression, configure the backend build with `-DLIBLLAMA_BUILD_OUTPUT_TEST=ON`, build it, and run `libllama_output_test MODEL_REPO BACKEND_DIR DUAL_MODEL_NAME`. Supply a GGUF chat-capable model whose config declares `REPLY`, `METRICS`, and `EMBEDDING`, a `PROMPT` input, and an optional `MAX_TOKENS` input. The test uses embedded Triton (no listening port), checks mixed-output rejection and separate inference paths, and verifies one final response and request release per case.
+
 ## Concurrent libllama requests
 
 The libllama backend schedules overlapping chat requests itself. A single worker thread owns the llama context and decodes every active request together, one token per request per step (continuous batching). Each request has its own sequence ID, sampler, and positions. A request that arrives while others are decoding joins at the next step if a slot and enough tokens are free. Batching applies only to `backend: "libllama"`. The first-party `cuda` engine and other backends still run one request at a time.

@@ -284,6 +284,12 @@ void EnqueueEmbedding(Instance& instance, TRITONBACKEND_Request* request,
 
 void Enqueue(Instance& instance, TRITONBACKEND_Request* request, TRITONBACKEND_Response* response) {
   const bool want_embedding = IsOutputRequested(request, "EMBEDDING");
+  const bool want_reply = IsOutputRequested(request, "REPLY");
+  const bool want_metrics = IsOutputRequested(request, "METRICS");
+  if (want_embedding && (want_reply || want_metrics))
+    return SendFinal(request, response,
+                     TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG,
+                                           "EMBEDDING cannot be combined with REPLY or METRICS"));
   if (instance.embedding_task || want_embedding) {
     if (!want_embedding)
       return SendFinal(request, response,
@@ -310,8 +316,6 @@ void Enqueue(Instance& instance, TRITONBACKEND_Request* request, TRITONBACKEND_R
   if (!input_error) input_error = ReadOptionalScalarInput(request, "TEMPERATURE", &temperature);
   if (input_error) return SendFinal(request, response, input_error);
 
-  const bool want_reply = IsOutputRequested(request, "REPLY");
-  const bool want_metrics = IsOutputRequested(request, "METRICS");
   GenerationCallbacks callbacks;
   callbacks.cancelled = [request] {
     bool cancelled = false;
