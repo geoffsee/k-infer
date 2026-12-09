@@ -89,7 +89,8 @@ An existing but malformed default file is an error, not silently ignored. This c
 
 - `POST /settings` accepts an optional `modelVersion`. Omitting it retains the version when the model name stays the same; a version change reloads the model.
 - `/model/load/stream` reports download progress (`bytesLoaded`, `totalBytes`, `etaMs`) during the `resolve` stage.
-- `GET /v1/models` and the model picker list bucket contents on demand alongside local and cached models. Uncached artifacts appear as `modelId@version`. Compatible raw CUDA LFM2 MoE checkpoints appear as chat models; other raw checkpoints appear as snapshots. If remote discovery fails, the server logs a warning and returns local and cached models with the usual echo fallback. Health checks use only local and cached information.
+- `GET /v1/models` and the model picker list bucket contents on demand alongside local and cached models. Uncached artifacts appear as `modelId@version`. Compatible raw CUDA LFM2 MoE checkpoints appear as chat models; other raw checkpoints appear as snapshots. Keys whose model id or version is not a single safe path segment, such as a namespaced `org/model/revision` prefix, are not listed, because loading refuses those ids. If remote discovery fails, the server logs a warning and returns local and cached models with the usual echo fallback. Health checks use only local and cached information.
+- A snapshot that still carries adapter files beside its base weights is refused at load with an actionable error instead of being served as the base model. Publish the merged, re-quantized weights instead.
 - Remote model capability (chat/embed/image) comes from the materialized `config.pbtxt`.
 
 ## Client behavior

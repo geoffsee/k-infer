@@ -1,5 +1,8 @@
 package org.gsio.kkt.runtime
 
+/** Reserved model id that always answers with the built-in echo backend. */
+internal const val ECHO_MODEL_ID = "echo"
+
 internal enum class ChatBackend {
     Metal,
     OpenAI,

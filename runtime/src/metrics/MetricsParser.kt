@@ -18,7 +18,9 @@ object MetricsParser {
             return GenerationMetrics(jniRoundTripMs = jniRoundTripMs, rawJson = raw)
         }
         return try {
-            val obj = json.parseToJsonElement(raw).jsonObject
+            val root = json.parseToJsonElement(raw).jsonObject
+            // Backends nest generation counters under "inference" beside "load"/"scheduler".
+            val obj = root["inference"]?.jsonObject ?: root
             GenerationMetrics(
                 promptTokens = obj["prompt_tokens"]?.jsonPrimitive?.intOrNull,
                 generatedTokens = obj["generated_tokens"]?.jsonPrimitive?.intOrNull,

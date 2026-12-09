@@ -26,6 +26,7 @@ internal class S3LfmSnapshot(
     private val onBytes: (Long) -> Unit,
 ) {
     private val objects = mutableMapOf<String, S3Object>()
+    private val directories = mutableSetOf<String>()
     private val files = mutableListOf<ModelArtifactFile>()
 
     suspend fun materialize(
@@ -43,7 +44,14 @@ internal class S3LfmSnapshot(
                 val name = obj.key?.removePrefix(prefix) ?: continue
                 if (isSafeModelSegment(name)) objects[name] = obj
             }
+            for (child in page.commonPrefixes.orEmpty()) {
+                child.prefix
+                    ?.removePrefix(prefix)
+                    ?.trimEnd('/')
+                    ?.let { directories += it }
+            }
         }
+        requireMergedWeights()
         Files.createDirectories(cache.root)
         val staging = Files.createTempDirectory(cache.root, ".snapshot-")
         try {
@@ -56,6 +64,18 @@ internal class S3LfmSnapshot(
         } finally {
             Files.list(staging).use { paths -> paths.forEach(Files::delete) }
             Files.delete(staging)
+        }
+    }
+
+    /**
+     * The loader only reads the base weights, so an adapter left beside them would be served
+     * silently as the base model under the fine-tune's name.
+     */
+    private fun requireMergedWeights() {
+        val adapters = (directories + objects.keys).filter { it.startsWith("adapter") }.sorted()
+        require(adapters.isEmpty()) {
+            "Snapshot ${model.ref} contains an unapplied adapter (${adapters.joinToString()}); it would be served as " +
+                "the base model. Merge the adapter into the base weights, re-quantize, and publish the merged snapshot."
         }
     }
 

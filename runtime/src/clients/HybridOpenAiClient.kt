@@ -35,9 +35,7 @@ internal class HybridOpenAiClient(
         val promptTokens =
             result.metrics?.promptTokens
                 ?: estimateTokens(messages.joinToString(" ") { it.second })
-        val completionTokens =
-            result.metrics?.generatedTokens
-                ?: estimateTokens(result.reply)
+        val completionTokens = completionTokensFor(result.metrics?.generatedTokens, result.reply, maxTokens)
         return OpenAiChatCompletionResponse(
             id = "chatcmpl-${UUID.randomUUID().toString().take(COMPLETION_ID_LENGTH)}",
             created = System.currentTimeMillis() / MILLIS_PER_SECOND,
@@ -46,7 +44,7 @@ internal class HybridOpenAiClient(
                 listOf(
                     OpenAiChatChoice(
                         message = OpenAiChatMessage(role = "assistant", content = result.reply),
-                        finishReason = "stop",
+                        finishReason = finishReasonFor(result.metrics?.generatedTokens, maxTokens),
                     ),
                 ),
             usage =
