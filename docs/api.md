@@ -31,6 +31,7 @@ The response contains `id`, `object`, `created`, `model`, `choices`, and `usage`
 - `max_tokens` takes precedence over `max_completion_tokens`. When both are omitted, libllama models with an optional `MAX_TOKENS` input use the remaining sequence context. Other models use the existing default of 96.
 - `usage.completion_tokens` is the backend's generated-token count, including any thinking section. Without backend counts it is a character estimate. Either way it stays within the effective output budget.
 - Temperature defaults to 0.2 for local generation.
+- For local ChatML models such as LFM3, pass `"chat_template_kwargs":{"enable_thinking":false}` to start generation after an empty thinking block.
 - `top_p`, `n`, `stop`, `user`, and message `name` are accepted fields but do not implement their full OpenAI semantics.
 - Cloud calls currently use a fixed temperature of 0.2 and do not forward API token limits.
 - `model` affects the response label but does not switch the selected chat checkpoint or runtime cloud model, except for `echo`, which always selects the echo backend. Select local chat models via `/settings`.

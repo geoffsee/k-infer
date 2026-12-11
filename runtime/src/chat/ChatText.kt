@@ -32,7 +32,11 @@ internal data class ChatInput(
     }
 }
 
-internal fun buildChatMlPrompt(input: ChatInput): String =
+@JvmOverloads
+internal fun buildChatMlPrompt(
+    input: ChatInput,
+    enableThinking: Boolean = true,
+): String =
     buildString {
         append("<|im_start|>system\n")
         append(input.system)
@@ -46,6 +50,7 @@ internal fun buildChatMlPrompt(input: ChatInput): String =
         append(input.user)
         append("<|im_end|>\n")
         append("<|im_start|>assistant\n")
+        if (!enableThinking) append("<think></think>")
     }
 
 internal suspend fun FlowCollector<StreamEvent>.emitChunks(text: String) {

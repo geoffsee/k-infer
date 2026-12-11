@@ -38,8 +38,12 @@ class OpenAiCompatModelsTest {
                 2,
                 JsonPrimitive("stop"),
                 "user",
+                OpenAiChatTemplateOptions(enableThinking = false),
             )
         assertRoundTrip(request)
+        assertTrue(
+            "\"chat_template_kwargs\":{\"enable_thinking\":false}" in Json.encodeToString(request),
+        )
         assertRoundTrip(OpenAiChatCompletionRequest())
         assertRoundTrip(OpenAiModelList(data = listOf(OpenAiModel("tiny"))))
         val message = OpenAiChatMessage("assistant")

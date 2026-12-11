@@ -36,6 +36,12 @@ data class OpenAiChatCompletionRequest(
     val n: Int? = null,
     val stop: JsonElement? = null,
     val user: String? = null,
+    @SerialName("chat_template_kwargs") val chatTemplateKwargs: OpenAiChatTemplateOptions? = null,
+)
+
+@Serializable
+data class OpenAiChatTemplateOptions(
+    @SerialName("enable_thinking") val enableThinking: Boolean? = null,
 )
 
 @Serializable
