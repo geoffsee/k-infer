@@ -37,6 +37,12 @@ class ChatServiceSupportTest {
     }
 
     @Test
+    fun disablingThinkingPrefillsTheAssistantTurn() {
+        val input = ChatInput.fromMessages(listOf("user" to "hello"), null, 0f)
+        assertEquals(buildChatMlPrompt(input) + "<think></think>", buildChatMlPrompt(input, enableThinking = false))
+    }
+
+    @Test
     fun chunkingPreservesTextAndUsesNearbyWordBoundary() =
         runBlocking<Unit> {
             assertEquals(4, nextChunkEnd("tiny", 0))
@@ -107,7 +113,9 @@ class ChatServiceSupportTest {
                 assertEquals(1, events.size)
                 assertEquals("loading", events.single().mode)
                 assertEquals("Please wait", events.single().message)
-                assertFailsWith<IllegalStateException> { generation.generateFromMessages(listOf("user" to "hello"), 1, 0f) }
+                val messages = listOf("user" to "hello")
+                val input = ChatInput.fromMessages(messages, 1, 0f)
+                assertFailsWith<IllegalStateException> { generation.generateFromMessages(messages, input) }
                 loader.publish(ModelLoadProgress(state = "loading"))
                 assertEquals(
                     "Local model is still loading…",

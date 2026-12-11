@@ -108,8 +108,9 @@ class OpenAiCompatService(
                 ),
             )
 
-            val result = chat.generateWithModel(messages, requestedLimit, temperature, model).response
-            for (piece in chunkText(result.reply)) {
+            val generated =
+                chat.generateWithModel(messages, requestedLimit, temperature, model, request.chatTemplateKwargs?.enableThinking ?: true)
+            for (piece in chunkText(generated.response.reply)) {
                 emit(
                     encodeChunk(
                         OpenAiChatCompletionChunk(
@@ -124,7 +125,8 @@ class OpenAiCompatService(
                     ),
                 )
             }
-            val finishReason = finishReasonFor(result.metrics?.generatedTokens, completionLimitFor(requestedLimit, result.metrics))
+            val metrics = generated.response.metrics
+            val finishReason = finishReasonFor(metrics?.generatedTokens, completionLimitFor(requestedLimit, metrics))
             emit(
                 encodeChunk(
                     OpenAiChatCompletionChunk(

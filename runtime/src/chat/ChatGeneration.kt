@@ -22,10 +22,10 @@ internal class ChatGeneration(
      */
     suspend fun generateFromMessages(
         messages: List<Pair<String, String>>,
-        maxTokens: Int?,
-        temperature: Float,
+        input: ChatInput,
         leased: LeasedModel? = null,
         requestedModel: String? = null,
+        enableThinking: Boolean = true,
     ): GeneratedReply {
         val snap = config.snapshot()
         val explicitEcho = requestedModel?.trim() == ECHO_MODEL_ID
@@ -37,11 +37,10 @@ internal class ChatGeneration(
             } else {
                 null
             }
-        val input = ChatInput.fromMessages(messages, maxTokens, temperature)
         val started = System.nanoTime()
         val response =
             if (metal != null) {
-                metalReply(metal, input, backend.label(leased?.service?.modelName ?: snap.modelName), leased?.lease)
+                metalReply(metal, input, backend.label(leased?.service?.modelName ?: snap.modelName), leased?.lease, enableThinking)
             } else {
                 generate(backend, snap, input)
             }
@@ -148,10 +147,11 @@ internal class ChatGeneration(
         input: ChatInput,
         mode: String,
         lease: LeaseGate.Lease? = null,
+        enableThinking: Boolean = true,
     ): ChatResponse {
         val result =
             metal.generateWithMetricsUnderLease(
-                promptOrChatMl = buildChatMlPrompt(input),
+                promptOrChatMl = buildChatMlPrompt(input, enableThinking),
                 maxTokens = input.maxTokens,
                 temperature = input.temperature,
                 includeMetrics = true,

@@ -149,10 +149,17 @@ class ChatService private constructor(
         maxTokens: Int?,
         temperature: Float,
         model: String?,
+        enableThinking: Boolean = true,
     ): GeneratedReply {
+        val input = ChatInput.fromMessages(messages, maxTokens, temperature)
         val localStore = config.modelStore != null && wantsMetal(config.snapshot())
         if (!localStore || model.isNullOrBlank() || model.trim() == ECHO_MODEL_ID) {
-            return components.generation.generateFromMessages(messages, maxTokens, temperature, requestedModel = model)
+            return components.generation.generateFromMessages(
+                messages,
+                input,
+                requestedModel = model,
+                enableThinking = enableThinking,
+            )
         }
         selectionMutex.lock()
         var selectionHeld = true
@@ -168,7 +175,12 @@ class ChatService private constructor(
                     selectionMutex.unlock()
                     selectionHeld = false
                 }
-                components.generation.generateFromMessages(messages, maxTokens, temperature, LeasedModel(metal, lease))
+                components.generation.generateFromMessages(
+                    messages,
+                    input,
+                    LeasedModel(metal, lease),
+                    enableThinking = enableThinking,
+                )
             }
         } finally {
             if (selectionHeld) selectionMutex.unlock()

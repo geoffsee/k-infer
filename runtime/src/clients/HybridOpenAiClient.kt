@@ -30,7 +30,8 @@ internal class HybridOpenAiClient(
         require(messages.any { it.first == "user" }) { "messages must include a user turn" }
         val requestedLimit = request.maxTokens ?: request.maxCompletionTokens
         val temperature = (request.temperature ?: DEFAULT_TEMPERATURE).toFloat()
-        val generated = chat.generateWithModel(messages, requestedLimit, temperature, model)
+        val generated =
+            chat.generateWithModel(messages, requestedLimit, temperature, model, request.chatTemplateKwargs?.enableThinking ?: true)
         val result = generated.response
         val maxTokens = completionLimitFor(requestedLimit, result.metrics)
         val promptTokens =

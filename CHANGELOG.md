@@ -8,6 +8,7 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Added
 
+- Chat Completions accepts `chat_template_kwargs.enable_thinking` for local ChatML models.
 - Experimental in-process Triton libllama benchmark for LFM3-1.7B BF16 on GX10. See the [benchmark runner](kernels/triton-libllama-backend/bench/README.md).
 - Continuous batching for the libllama backend: overlapping requests for the same GGUF model decode together, with configurable active sequences, a bounded FIFO queue, and a shared KV token budget. Defaults keep 4096 tokens per request. Non-batching backends still serialize generation. See [concurrent libllama requests](docs/backends/cuda.md#concurrent-libllama-requests).
 
