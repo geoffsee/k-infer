@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -80,7 +81,7 @@ struct SchedulerStats {
 // Continuous-batching generation over one llama context. A single worker
 // thread owns the context; every request gets its own sequence ID, sampler,
 // and positions. Admission is FIFO and needs both a free sequence slot and
-// enough unreserved tokens (prompt + MAX_TOKENS) in the shared KV budget.
+// enough unreserved tokens (prompt plus generation budget) in the shared KV budget.
 class Scheduler {
  public:
   // The model is borrowed and must outlive the scheduler.
@@ -89,7 +90,9 @@ class Scheduler {
   Scheduler(const Scheduler&) = delete;
   Scheduler& operator=(const Scheduler&) = delete;
 
-  void Submit(const std::string& prompt, int max_tokens, float temperature,
+  // An omitted limit allows generation up to the end of the sequence context.
+  void Submit(const std::string& prompt, std::optional<int> max_tokens,
+              float temperature,
               GenerationCallbacks callbacks);
   // Stops the worker after its current step and fails outstanding work with
   // Status::Unavailable. Idempotent.

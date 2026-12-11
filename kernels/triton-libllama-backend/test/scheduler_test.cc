@@ -66,7 +66,8 @@ struct Call {
   bool Ready() const { return future.wait_for(0s) == std::future_status::ready; }
 };
 
-std::shared_ptr<Call> Submit(Scheduler& s, const std::string& prompt, int limit,
+std::shared_ptr<Call> Submit(Scheduler& s, const std::string& prompt,
+                             std::optional<int> limit,
                              std::function<void()> poll = {}, std::function<void()> completed = {}) {
   auto call = std::make_shared<Call>();
   GenerationCallbacks cb;
@@ -200,6 +201,32 @@ void TestInvalidArguments(Scheduler& s) {
             full->Wait().message.find("exceed context") != std::string::npos,
         "%s", full->Wait().message.c_str());
   ExpectOnce({zero, full});
+}
+
+void TestImplicitOutputBudget(llama_model* model) {
+  std::puts("omitted limit reserves the remaining sequence");
+  Scheduler s(model, Config(1, 32, 256, 0, 128));
+  auto implicit = Submit(s, kLongPrompt, std::nullopt);
+  const auto& result = implicit->Wait();
+  CHECK(result.status == Status::Ok, "%s", result.message.c_str());
+  if (result.status != Status::Ok) return;
+  const auto& m = result.metrics;
+  const int budget = s.config().max_sequence_tokens - m.prompt_tokens;
+  CHECK(m.reserved_tokens == s.config().max_sequence_tokens,
+        "reserved=%d", m.reserved_tokens);
+  CHECK(m.generated_tokens > 0 && m.generated_tokens <= budget,
+        "generated=%d budget=%d", m.generated_tokens, budget);
+  auto explicit_limit = Submit(s, kLongPrompt, budget);
+  const auto& explicit_result = explicit_limit->Wait();
+  CHECK(explicit_result.status == Status::Ok &&
+            explicit_result.metrics.generated_tokens == m.generated_tokens,
+        "an explicit limit equal to the automatic budget produces the same token count");
+  Scheduler full(model, Config(1, 32, m.prompt_tokens, 0, m.prompt_tokens));
+  auto no_room = Submit(full, kLongPrompt, std::nullopt);
+  CHECK(no_room->Wait().status == Status::InvalidArgument,
+        "a prompt filling the sequence leaves no room to generate");
+  ExpectOnce({implicit, explicit_limit, no_room});
+  ExpectIdle(s);
 }
 
 std::vector<std::string> RunSecrets(Scheduler& s, bool all_at_once, int* peak) {
@@ -558,6 +585,7 @@ int main(int argc, char** argv) {
     Scheduler s(model, Config(4));
     TestInvalidArguments(s);
   }
+  TestImplicitOutputBudget(model);
   TestIsolation(model);
   TestNearLimitPrompt(model);
   TestSlotReuseAndLateJoin(model);

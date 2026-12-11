@@ -67,4 +67,18 @@ class ServingContractRegressionTest {
         assertEquals(22, completionTokensFor(22, "ignored", 400))
         assertEquals(400, completionTokensFor(null, "x".repeat(4000), 400))
     }
+
+    @Test
+    fun omittedChatLimitUsesTheRequestReservation() {
+        val raw =
+            """{"inference":{"prompt_tokens":512,"generated_tokens":246},"scheduler":{"reserved_tokens":1024}}"""
+        val metrics = MetricsParser.fromMetalJson(raw, null)
+        val budget = completionLimitFor(null, metrics)
+        assertEquals(512, budget)
+        assertEquals(246, completionTokensFor(metrics.generatedTokens, "ignored", budget))
+        assertEquals("stop", finishReasonFor(metrics.generatedTokens, budget))
+        assertEquals("length", finishReasonFor(budget, budget))
+        assertEquals(32, completionLimitFor(32, metrics))
+        assertEquals(DEFAULT_MAX_TOKENS, completionLimitFor(null, null))
+    }
 }

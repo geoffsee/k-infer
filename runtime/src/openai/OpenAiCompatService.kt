@@ -89,7 +89,7 @@ class OpenAiCompatService(
                     msg.role to content
                 }
             require(messages.any { it.first == "user" }) { "messages must include a user turn" }
-            val maxTokens = request.maxTokens ?: request.maxCompletionTokens ?: DEFAULT_MAX_TOKENS
+            val requestedLimit = request.maxTokens ?: request.maxCompletionTokens
             val temperature = (request.temperature ?: DEFAULT_TEMPERATURE).toFloat()
             val id = "chatcmpl-${UUID.randomUUID().toString().take(COMPLETION_ID_LENGTH)}"
             val created = System.currentTimeMillis() / MILLIS_PER_SECOND
@@ -108,7 +108,7 @@ class OpenAiCompatService(
                 ),
             )
 
-            val result = chat.generateFromMessages(messages, maxTokens, temperature, model)
+            val result = chat.generateWithModel(messages, requestedLimit, temperature, model).response
             for (piece in chunkText(result.reply)) {
                 emit(
                     encodeChunk(
@@ -124,19 +124,14 @@ class OpenAiCompatService(
                     ),
                 )
             }
+            val finishReason = finishReasonFor(result.metrics?.generatedTokens, completionLimitFor(requestedLimit, result.metrics))
             emit(
                 encodeChunk(
                     OpenAiChatCompletionChunk(
                         id = id,
                         created = created,
                         model = model,
-                        choices =
-                            listOf(
-                                OpenAiChatChunkChoice(
-                                    delta = OpenAiChatDelta(),
-                                    finishReason = finishReasonFor(result.metrics?.generatedTokens, maxTokens),
-                                ),
-                            ),
+                        choices = listOf(OpenAiChatChunkChoice(delta = OpenAiChatDelta(), finishReason = finishReason)),
                     ),
                 ),
             )

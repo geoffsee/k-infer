@@ -16,11 +16,25 @@ class TritonModelSelectionTest {
 
     @Test
     fun unreadableConfigurationRetainsNonConcurrentFallback() {
-        assertTrue(readableConcurrentConfig { """{"backend":"libllama"}""" })
-        assertFalse(readableConcurrentConfig { """{"backend":"cuda"}""" })
-        assertFalse(readableConcurrentConfig { "{}" })
-        assertFalse(readableConcurrentConfig { "invalid json" })
-        assertFalse(readableConcurrentConfig { "[]" })
-        assertFalse(readableConcurrentConfig { error("native serialization failed") })
+        assertTrue(schedulesConcurrently(readableModelConfig { """{"backend":"libllama"}""" }))
+        assertFalse(schedulesConcurrently(readableModelConfig { """{"backend":"cuda"}""" }))
+        assertFalse(schedulesConcurrently(readableModelConfig { "{}" }))
+        assertFalse(schedulesConcurrently(readableModelConfig { "invalid json" }))
+        assertFalse(schedulesConcurrently(readableModelConfig { "[]" }))
+        assertFalse(schedulesConcurrently(readableModelConfig { error("native serialization failed") }))
+    }
+
+    @Test
+    fun onlyLibLlamaModelsWithAnOptionalLimitAllowAutomaticGenerationBudget() {
+        val optional = """"input":[{"name":"MAX_TOKENS","optional":true}]"""
+        assertTrue(allowsAutomaticMaxTokens(readableModelConfig { """{"backend":"libllama",$optional}""" }))
+        assertFalse(allowsAutomaticMaxTokens(readableModelConfig { """{"backend":"cuda",$optional}""" }))
+        assertFalse(
+            allowsAutomaticMaxTokens(
+                readableModelConfig { """{"backend":"libllama","input":[{"name":"MAX_TOKENS"}]}""" },
+            ),
+        )
+        assertFalse(allowsAutomaticMaxTokens(readableModelConfig { """{"backend":"libllama","input":[]}""" }))
+        assertFalse(allowsAutomaticMaxTokens(null))
     }
 }

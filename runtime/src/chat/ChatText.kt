@@ -14,13 +14,13 @@ internal data class ChatInput(
     val system: String,
     val history: List<Pair<String, String>>,
     val user: String,
-    val maxTokens: Int = 96,
+    val maxTokens: Int? = 96,
     val temperature: Float = 0.2f,
 ) {
     companion object {
         fun fromMessages(
             messages: List<Pair<String, String>>,
-            maxTokens: Int,
+            maxTokens: Int?,
             temperature: Float,
         ): ChatInput {
             val system = messages.firstOrNull { it.first == "system" }?.second ?: SYSTEM_PROMPT

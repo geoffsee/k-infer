@@ -1,5 +1,6 @@
 package org.gsio.kkt.runtime
 
+import org.gsio.kkt.GenerationMetrics
 import org.gsio.kkt.OpenAiChatChoice
 import org.gsio.kkt.OpenAiChatCompletionRequest
 import org.gsio.kkt.OpenAiChatCompletionResponse
@@ -86,6 +87,11 @@ internal const val MILLIS_PER_SECOND = 1000
 internal const val CHARS_PER_TOKEN = 4
 
 internal fun estimateTokens(text: String): Int = (text.length / CHARS_PER_TOKEN).coerceAtLeast(1)
+
+internal fun completionLimitFor(
+    requestedLimit: Int?,
+    metrics: GenerationMetrics?,
+): Int = requestedLimit ?: MetricsParser.libLlamaOutputBudget(metrics) ?: DEFAULT_MAX_TOKENS
 
 /**
  * Reported completion tokens. Backend counts already include any thinking section and stay

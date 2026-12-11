@@ -146,7 +146,7 @@ class ChatService private constructor(
     /** Like [generateFromMessages], also naming the local model that generated the reply. */
     internal suspend fun generateWithModel(
         messages: List<Pair<String, String>>,
-        maxTokens: Int,
+        maxTokens: Int?,
         temperature: Float,
         model: String?,
     ): GeneratedReply {
