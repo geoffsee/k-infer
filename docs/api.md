@@ -26,10 +26,10 @@ curl -fsS http://localhost:8080/v1/chat/completions \
 
 Messages require string `content` and at least one nonblank user turn. The runtime uses the first system message and user/assistant history. Use plain text, not OpenAI multimodal content arrays.
 
-The response contains `id`, `object`, `created`, `model`, `choices`, and `usage`. The implementation emits one choice. `finish_reason` is `"length"` when the local backend reports that it generated exactly the requested token limit, and `"stop"` otherwise. Replies from backends that report no token counts, including echo and cloud, always report `"stop"`.
+The response contains `id`, `object`, `created`, `model`, `choices`, and `usage`. The implementation emits one choice. `finish_reason` is `"length"` when the local backend reaches the effective output budget, and `"stop"` otherwise. Replies from backends that report no token counts, including echo and cloud, always report `"stop"`.
 
-- Token limit precedence: `max_tokens` → `max_completion_tokens` → 96.
-- `usage.completion_tokens` is the backend's generated-token count, which includes any thinking section the model emits even when that section is stripped from `content`. Without backend counts it is a character estimate. Either way it never exceeds the requested token limit.
+- `max_tokens` takes precedence over `max_completion_tokens`. When both are omitted, libllama models with an optional `MAX_TOKENS` input use the remaining sequence context. Other models use the existing default of 96.
+- `usage.completion_tokens` is the backend's generated-token count, including any thinking section. Without backend counts it is a character estimate. Either way it stays within the effective output budget.
 - Temperature defaults to 0.2 for local generation.
 - `top_p`, `n`, `stop`, `user`, and message `name` are accepted fields but do not implement their full OpenAI semantics.
 - Cloud calls currently use a fixed temperature of 0.2 and do not forward API token limits.

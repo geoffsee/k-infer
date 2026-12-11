@@ -1,6 +1,8 @@
 package org.gsio.kkt.runtime
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -33,6 +35,21 @@ object MetricsParser {
             )
         } catch (_: Exception) {
             GenerationMetrics(jniRoundTripMs = jniRoundTripMs, rawJson = raw)
+        }
+    }
+
+    internal fun libLlamaOutputBudget(metrics: GenerationMetrics?): Int? {
+        val raw = metrics?.rawJson
+        val promptTokens = metrics?.promptTokens
+        if (raw == null || promptTokens == null) return null
+        return try {
+            val root = json.parseToJsonElement(raw) as? JsonObject
+            val scheduler = root?.get("scheduler") as? JsonObject
+            val reserved = (scheduler?.get("reserved_tokens") as? JsonPrimitive)?.intOrNull
+            // libllama reserves exactly the tokenized prompt plus this request's output budget.
+            reserved?.takeIf { promptTokens in 0 until it }?.minus(promptTokens)
+        } catch (_: IllegalArgumentException) {
+            null
         }
     }
 }

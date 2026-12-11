@@ -22,7 +22,7 @@ internal class ChatGeneration(
      */
     suspend fun generateFromMessages(
         messages: List<Pair<String, String>>,
-        maxTokens: Int,
+        maxTokens: Int?,
         temperature: Float,
         leased: LeasedModel? = null,
         requestedModel: String? = null,

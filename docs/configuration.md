@@ -64,7 +64,7 @@ Replace the path and model name before running. Changes affect the whole server 
 
 ## Generation defaults
 
-Chat Completions use `max_tokens`, then `max_completion_tokens`, then 96. Responses use `max_output_tokens`, then 96. Both default to temperature 0.2.
+Chat Completions use `max_tokens` or `max_completion_tokens`, in that order. Without either, libllama models that declare optional `MAX_TOKENS` use the space left in the sequence after tokenizing the prompt. The fallback for other models is 96. Responses use `max_output_tokens` with a default of 96. Both endpoints default to temperature 0.2.
 
 The native adapters also accept `max_new_tokens`, `temperature`, `model_dir`, and `max_seq_len` parameters in `config.pbtxt`. Request tensors override native generation defaults. These parameters are not environment variables, and backend defaults do not override values the API already supplies.
 

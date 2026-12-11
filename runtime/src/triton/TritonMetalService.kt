@@ -3,6 +3,10 @@ package org.gsio.kkt.runtime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -194,6 +198,7 @@ class TritonMetalService(
      * shared generation leases. Other backends serialize generation and need exclusive leases.
      */
     val concurrentGeneration: Boolean
+    private val automaticMaxTokens: Boolean
 
     /** Output contracts declared by the loaded Triton model, used to select startup warmups. */
     val supportsEmbeddings: Boolean
@@ -268,10 +273,12 @@ class TritonMetalService(
             "TRITONSERVER_ResponseAllocatorNew",
         )
         allocator = alloc
-        val outputs = modelOutputNames(server, modelName)
+        val config = readModelConfig(server, modelName)
+        val outputs = modelOutputNames(config)
         supportsEmbeddings = outputs?.contains("EMBEDDING") == true
         supportsChatGeneration = outputs == null || outputs.contains("REPLY")
-        concurrentGeneration = schedulesConcurrently(server, modelName)
+        concurrentGeneration = schedulesConcurrently(config)
+        automaticMaxTokens = allowsAutomaticMaxTokens(config)
 
         logger.info(
             "Started Triton Server (C API v{}, jniLoaderMs={}, serverNewMs={}) with modelRepository={} and backendDir={}",
@@ -337,16 +344,17 @@ class TritonMetalService(
 
     internal suspend fun generateWithMetricsUnderLease(
         promptOrChatMl: String,
-        maxTokens: Int,
+        maxTokens: Int?,
         temperature: Float,
         includeMetrics: Boolean,
         lease: LeaseGate.Lease?,
     ): TritonGenerationResult =
         leases.infer(lease) {
+            val limit = maxTokens ?: TRITON_DEFAULT_MAX_TOKENS.takeUnless { automaticMaxTokens }
             val outputs =
                 dispatcher.infer(server, allocator, modelName, "", TRITON_GENERATE_TIMEOUT_SECONDS) { request ->
                     addString(request, "PROMPT", promptOrChatMl)
-                    addInt32(request, "MAX_TOKENS", maxTokens)
+                    limit?.let { addInt32(request, "MAX_TOKENS", it) }
                     addFp32(request, "TEMPERATURE", temperature)
                     checkTriton(
                         TRITONSERVER_InferenceRequestAddRequestedOutput(request, "REPLY"),
@@ -527,20 +535,19 @@ internal suspend fun <T> LeaseGate.infer(
 
 private val modelConfigJson = Json { ignoreUnknownKeys = true }
 
-/** Backends whose Triton model instance schedules overlapping requests itself. */
-private val CONCURRENT_BACKENDS = setOf("libllama")
+private const val LIBLLAMA_BACKEND = "libllama"
 
-private fun modelOutputNames(
+private fun readModelConfig(
     server: TRITONSERVER_Server,
     modelName: String,
-): Set<String>? {
+): JsonObject? {
     val message = TRITONSERVER_Message()
     TRITONSERVER_ServerModelConfig(server, modelName, -1L, 1, message)?.let {
         TRITONSERVER_ErrorDelete(it)
         return null
     }
     try {
-        return readableModelOutputNames {
+        return readableModelConfig {
             val base = BytePointer()
             val size = SizeTPointer(1)
             checkTriton(TRITONSERVER_MessageSerializeToJson(message, base, size), "MessageSerializeToJson")
@@ -551,45 +558,35 @@ private fun modelOutputNames(
     }
 }
 
-internal fun readableModelOutputNames(read: () -> String): Set<String>? =
+internal fun readableModelConfig(read: () -> String): JsonObject? =
     try {
-        val outputs = modelConfigJson.parseToJsonElement(read()).jsonObject["output"]?.jsonArray
-        outputs?.mapNotNull { output -> output.jsonObject["name"]?.jsonPrimitive?.content }?.toSet() ?: emptySet()
+        modelConfigJson.parseToJsonElement(read()) as? JsonObject
     } catch (_: IllegalStateException) {
         null
     } catch (_: IllegalArgumentException) {
         null
     }
 
-private fun schedulesConcurrently(
-    server: TRITONSERVER_Server,
-    modelName: String,
-): Boolean {
-    val message = TRITONSERVER_Message()
-    // Without a readable config, keep the selection lock rather than failing the load.
-    TRITONSERVER_ServerModelConfig(server, modelName, -1L, 1, message)?.let {
-        TRITONSERVER_ErrorDelete(it)
-        return false
-    }
+internal fun modelOutputNames(config: JsonObject?): Set<String>? =
     try {
-        return readableConcurrentConfig {
-            val base = BytePointer()
-            val size = SizeTPointer(1)
-            checkTriton(TRITONSERVER_MessageSerializeToJson(message, base, size), "MessageSerializeToJson")
-            val bytes = ByteArray(size.get(0).toInt()).also { base.limit(size.get(0)).get(it) }
-            bytes.decodeToString()
+        config?.let {
+            val outputs = it["output"]?.jsonArray
+            outputs?.mapNotNull { output -> output.jsonObject["name"]?.jsonPrimitive?.content }?.toSet() ?: emptySet()
         }
-    } finally {
-        TRITONSERVER_MessageDelete(message)?.let { TRITONSERVER_ErrorDelete(it) }
-    }
-}
-
-internal fun readableConcurrentConfig(read: () -> String): Boolean =
-    try {
-        val config = modelConfigJson.parseToJsonElement(read()).jsonObject
-        config["backend"]?.jsonPrimitive?.content in CONCURRENT_BACKENDS
     } catch (_: IllegalStateException) {
-        false
+        null
     } catch (_: IllegalArgumentException) {
-        false
+        null
     }
+
+internal fun schedulesConcurrently(config: JsonObject?): Boolean = modelBackend(config) == LIBLLAMA_BACKEND
+
+internal fun allowsAutomaticMaxTokens(config: JsonObject?): Boolean =
+    modelBackend(config) == LIBLLAMA_BACKEND &&
+        (config?.get("input") as? JsonArray).orEmpty().any { value ->
+            val input = value as? JsonObject ?: return@any false
+            (input["name"] as? JsonPrimitive)?.content == "MAX_TOKENS" &&
+                (input["optional"] as? JsonPrimitive)?.booleanOrNull == true
+        }
+
+private fun modelBackend(config: JsonObject?): String? = (config?.get("backend") as? JsonPrimitive)?.content

@@ -221,10 +221,10 @@ struct Scheduler::Impl {
     Complete(callbacks, std::move(outcome));
   }
 
-  void Submit(const std::string& prompt, int limit, float temperature,
+  void Submit(const std::string& prompt, std::optional<int> limit, float temperature,
               GenerationCallbacks callbacks) {
     const auto enqueued = Clock::now();
-    if (limit <= 0 || !std::isfinite(temperature) || temperature < 0)
+    if ((limit && *limit <= 0) || !std::isfinite(temperature) || temperature < 0)
       return CompleteRequest(callbacks, Failure(Status::InvalidArgument,
                                          "Expected positive MAX_TOKENS and "
                                          "finite nonnegative TEMPERATURE"));
@@ -238,16 +238,16 @@ struct Scheduler::Impl {
                                  request->tokens.data(),
                                  static_cast<int32_t>(request->tokens.size()),
                                  true, true);
-    if (n <= 0 ||
-        static_cast<long long>(n) + limit > config.max_sequence_tokens)
+    if (n <= 0 || n >= config.max_sequence_tokens ||
+        (limit && *limit > config.max_sequence_tokens - n))
       return CompleteRequest(callbacks,
                       Failure(Status::InvalidArgument,
                               "Prompt and MAX_TOKENS exceed context capacity"));
     request->tokens.resize(n);
     request->tokens.shrink_to_fit();
-    request->max_tokens = limit;
+    request->max_tokens = limit.value_or(config.max_sequence_tokens - n);
     request->temperature = temperature;
-    request->reserved = n + limit;
+    request->reserved = n + request->max_tokens;
     request->bytes = sizeof(Request) + request->tokens.size() * sizeof(llama_token);
     request->enqueued = enqueued;
     request->callbacks = std::move(callbacks);
@@ -611,7 +611,8 @@ Scheduler::Scheduler(llama_model* model, const SchedulerConfig& config)
 
 Scheduler::~Scheduler() = default;
 
-void Scheduler::Submit(const std::string& prompt, int max_tokens, float temperature,
+void Scheduler::Submit(const std::string& prompt, std::optional<int> max_tokens,
+                       float temperature,
                        GenerationCallbacks callbacks) {
   impl_->Submit(prompt, max_tokens, temperature, std::move(callbacks));
 }

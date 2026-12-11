@@ -21,14 +21,16 @@ class TritonInferenceTest {
     @Test
     fun modelOutputDetectionSelectsEmbeddingAndChatWarmups() {
         val outputs =
-            readableModelOutputNames {
-                """{"output":[{"name":"EMBEDDING","data_type":"TYPE_FP32"},{"name":"REPLY","data_type":"TYPE_STRING"}]}"""
-            }
+            modelOutputNames(
+                readableModelConfig {
+                    """{"output":[{"name":"EMBEDDING","data_type":"TYPE_FP32"},{"name":"REPLY","data_type":"TYPE_STRING"}]}"""
+                },
+            )
         assertEquals(setOf("EMBEDDING", "REPLY"), outputs)
         assertTrue("EMBEDDING" in outputs.orEmpty())
         assertTrue("REPLY" in outputs.orEmpty())
-        assertFalse("REPLY" in readableModelOutputNames { """{"output":[{"name":"EMBEDDING"}]}""" }.orEmpty())
-        assertNull(readableModelOutputNames { "not json" })
+        assertFalse("REPLY" in modelOutputNames(readableModelConfig { """{"output":[{"name":"EMBEDDING"}]}""" }).orEmpty())
+        assertNull(modelOutputNames(readableModelConfig { "not json" }))
     }
 
     @Test

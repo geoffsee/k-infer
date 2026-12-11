@@ -163,8 +163,10 @@ inline bool ReadTritonStringInput(TRITONBACKEND_Request* request,
 
 template <typename T>
 TRITONSERVER_Error* ReadOptionalScalarInput(TRITONBACKEND_Request* request,
-                                            const char* name, T* value) {
+                                            const char* name, T* value,
+                                            bool* present = nullptr) {
   static_assert(std::is_same_v<T, int32_t> || std::is_same_v<T, float>);
+  if (present) *present = false;
   uint32_t count;
   RETURN_IF_ERR(TRITONBACKEND_RequestInputCount(request, &count));
   for (uint32_t i = 0; i < count; ++i) {
@@ -176,6 +178,7 @@ TRITONSERVER_Error* ReadOptionalScalarInput(TRITONBACKEND_Request* request,
                                           : TRITONSERVER_TYPE_INT32;
     RETURN_IF_ERR(ReadSingleValue(request, name, dtype, bytes));
     std::memcpy(value, bytes.data(), sizeof(T));
+    if (present) *present = true;
     break;
   }
   return nullptr;

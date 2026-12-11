@@ -110,7 +110,7 @@ The backend rejects impossible settings at load time. It also checks that the ll
 
 ### Admission and reservation
 
-All active requests share one KV pool (`kv_unified`). Admission reserves the request's prompt tokens plus its `MAX_TOKENS`. The `MAX_TOKENS` value is the one the request carries. When a request omits the tensor, the backend uses 128. The OpenAI-compatible endpoints send `max_tokens` (or `max_completion_tokens`, or `max_output_tokens`) and default to 96 when the client omits it. `TritonMetalService.generate` also defaults to 96.
+All active requests share one KV pool (`kv_unified`). Admission reserves the tokenized prompt plus the output budget. An explicit `MAX_TOKENS` supplies that budget. When the optional tensor is omitted, the budget is the configured sequence capacity minus the prompt length, so the request reserves a full sequence. Chat Completions forwards omitted limits for libllama models with this optional input. The Responses API and `TritonMetalService.generate` retain their existing defaults.
 
 A request is admitted when a sequence slot is free and the unreserved pool covers its reservation. Admission is strictly FIFO. A request waiting for free tokens is never passed by later, smaller ones. Tokens return to the pool when a request finishes, fails, or is cancelled.
 

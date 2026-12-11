@@ -310,9 +310,11 @@ void Enqueue(Instance& instance, TRITONBACKEND_Request* request, TRITONBACKEND_R
   if (!ReadTritonStringInput(request, "PROMPT", &prompt, &error))
     return SendFinal(request, response,
                      TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, error.c_str()));
-  int limit = 128;
+  int32_t limit = 0;
+  bool has_limit = false;
   float temperature = 0;
-  TRITONSERVER_Error* input_error = ReadOptionalScalarInput(request, "MAX_TOKENS", &limit);
+  TRITONSERVER_Error* input_error =
+      ReadOptionalScalarInput(request, "MAX_TOKENS", &limit, &has_limit);
   if (!input_error) input_error = ReadOptionalScalarInput(request, "TEMPERATURE", &temperature);
   if (input_error) return SendFinal(request, response, input_error);
 
@@ -341,7 +343,8 @@ void Enqueue(Instance& instance, TRITONBACKEND_Request* request, TRITONBACKEND_R
     }
     SendFinal(request, response, result);
   };
-  instance.scheduler->Submit(prompt, limit, temperature, std::move(callbacks));
+  instance.scheduler->Submit(prompt, has_limit ? std::optional<int>{limit} : std::nullopt,
+                             temperature, std::move(callbacks));
 }
 }  // namespace
 
