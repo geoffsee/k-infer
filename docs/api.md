@@ -34,7 +34,7 @@ The response contains `id`, `object`, `created`, `model`, `choices`, and `usage`
 - For local ChatML models such as LFM3, pass `"chat_template_kwargs":{"enable_thinking":false}` to start generation after an empty thinking block.
 - `top_p`, `n`, `stop`, `user`, and message `name` are accepted fields but do not implement their full OpenAI semantics.
 - Cloud calls currently use a fixed temperature of 0.2 and do not forward API token limits.
-- `model` affects the response label but does not switch the selected chat checkpoint or runtime cloud model, except for `echo`, which always selects the echo backend. Select local chat models via `/settings`.
+- Local requests use the named model from the local repository, verified cache, or configured model store. The reserved `echo` model selects the echo backend. Cloud requests use the configured provider model.
 
 For SSE, add `"stream":true` and use `curl -N`. Chat events use `data: <JSON>` blocks and end with `data: [DONE]`. The role chunk can arrive before inference; content chunks are sent after the full reply is generated. This is not token-level streaming.
 
@@ -60,7 +60,7 @@ curl -fsS http://localhost:8080/v1/embeddings \
 
 Requires a loaded local service and a compatible `EMBEDDING` output. Returns float arrays. `dimensions` and `encoding_format` do not change output shape/encoding; base64 embedding output is not implemented. Token arrays are coerced to text, not treated as pretokenized input.
 
-The request's `model` labels the response; this path embeds with the selected service rather than switching models. Unavailable or failed local embeddings return 501.
+The request's `model` selects a local embedding model, including a versioned model from the configured model store. When omitted, the API prefers a discovered embedding model, then the configured default. Unavailable or failed local embeddings return 501.
 
 ## Images
 
@@ -70,7 +70,7 @@ curl -fsS http://localhost:8080/v1/images/generations \
   -d '{"model":"image-model","prompt":"A mountain at sunrise","size":"512x512"}'
 ```
 
-Use an installed image model ID. The request model is passed to Triton for image inference. Without a model ID, the API prefers a discovered image model, then the selected service model.
+Use a local or model-store image model ID. Without a model ID, the API prefers a discovered image model, then the configured default.
 
 Returns one base64-encoded PNG in `data[0].b64_json`. `n`, `quality`, `style`, and `response_format` do not alter the current implementation. Width/height are clamped to 64–1024; malformed sizes fall back to 512×512. Generation uses four steps and a prompt-derived seed.
 

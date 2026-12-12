@@ -2,7 +2,9 @@
 
 `ModelStoreConfig` configures an AWS SDK for Kotlin S3 client for S3-compatible storage, including AIStor, and selects how that client authenticates. The runtime can discover and materialize versioned model artifacts from the store into a verified local cache; Triton then loads the materialized local files and never sees the store, credentials, or remote origin.
 
-There is no background synchronization and no download at startup. Selecting a model in the app, posting to `/settings`, or naming it in a local chat completion fetches missing weights on demand.
+There is no background synchronization or download at startup. Selecting a model in the app, posting to `/settings`, or naming it in a local chat, embedding, or image request fetches missing weights on demand. Use `id@version` to select an exact artifact version.
+
+The first local request can start the in-process Triton server. Later requests load their models into that server using the local repository or their verified cached artifact repositories. Concurrent requests share the load, and inference is routed by model. Models stay loaded until the local service is replaced through settings or shuts down. A load that exceeds available resources returns an error for that model; select a new default through settings to release the current service's models.
 
 ## Configure
 

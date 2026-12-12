@@ -1,9 +1,12 @@
 package org.gsio.kkt.runtime
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ConnectionHints
 import org.gsio.kkt.GenerationMetrics
@@ -12,6 +15,8 @@ import org.gsio.kkt.RuntimeSettingsResponse
 import org.gsio.kkt.ServerHealthResponse
 import org.gsio.kkt.StreamEvent
 import org.slf4j.LoggerFactory
+import java.nio.file.Files
+import java.nio.file.Path
 
 /**
  * Process-scoped chat facade. Session memory, generation, and asynchronous model loading
@@ -152,8 +157,8 @@ class ChatService private constructor(
         enableThinking: Boolean = true,
     ): GeneratedReply {
         val input = ChatInput.fromMessages(messages, maxTokens, temperature)
-        val localStore = config.modelStore != null && wantsMetal(config.snapshot())
-        if (!localStore || model.isNullOrBlank() || model.trim() == ECHO_MODEL_ID) {
+        val requested = model?.trim()?.takeIf { it.isNotEmpty() && it != ECHO_MODEL_ID }
+        if (requested == null || !canRouteLocalChat(requested)) {
             return components.generation.generateFromMessages(
                 messages,
                 input,
@@ -161,29 +166,49 @@ class ChatService private constructor(
                 enableThinking = enableThinking,
             )
         }
-        selectionMutex.lock()
-        var selectionHeld = true
-        try {
-            awaitLocalModel(model, loader)
-            val metal =
-                metalOrNull()?.takeIf { matchesGenerationModel(it.modelName, it.provisionedVersion, model) }
-                    ?: error("Could not load `$model`: the model selection changed")
-            val lease = metal.tryGenerationLease() ?: error("Model selection changed before generation started")
-            return lease.use {
-                // Batching backends share the leased model; others keep generation exclusive.
-                if (metal.concurrentGeneration) {
-                    selectionMutex.unlock()
-                    selectionHeld = false
+        return withLocalModel(requested) { selected ->
+            if (selected.model.concurrentGeneration) {
+                components.generation.generateFromMessages(messages, input, selected, enableThinking = enableThinking)
+            } else {
+                selected.model.generationMutex.withLock {
+                    components.generation.generateFromMessages(messages, input, selected, enableThinking = enableThinking)
                 }
-                components.generation.generateFromMessages(
-                    messages,
-                    input,
-                    LeasedModel(metal, lease),
-                    enableThinking = enableThinking,
-                )
             }
-        } finally {
-            if (selectionHeld) selectionMutex.unlock()
+        }
+    }
+
+    private fun canRouteLocalChat(ref: String): Boolean {
+        val snap = config.snapshot()
+        if (!wantsMetal(snap)) return false
+        return metalOrNull() != null || config.modelStore != null ||
+            snap.preferredBackend == PreferredBackend.TritonMetal ||
+            loader.modelLoadProgress().state == "loading" || splitModelRef(ref).first in config.availableModels()
+    }
+
+    internal suspend fun <T> withLocalModel(
+        ref: String,
+        infer: suspend (LeasedModel) -> T,
+    ): T {
+        val (name, version) = splitModelRef(ref)
+        requireSafeModelSegment("id", name)
+        require(name != ECHO_MODEL_ID) { "The echo model does not provide Triton inference" }
+        if (ref != name) requireSafeModelSegment("version", version.orEmpty())
+        val (service, lease, repository) =
+            selectionMutex.withLock {
+                check(wantsMetal(config.snapshot())) { "The selected backend does not provide local Triton inference" }
+                val active = metalOrNull() ?: startLocalModel(name, version, loader)
+                val repository = config.modelRoot().takeIf(Files::isDirectory) ?: Path.of(active.repositoryPath)
+                val lease = active.tryGenerationLease() ?: error("The local Triton service is being replaced")
+                Triple(active, lease, repository)
+            }
+        return lease.use {
+            val request = currentCoroutineContext()
+            val target =
+                service.loadModel(ref, repository, lease) { id, revision ->
+                    loader.provisioner.provision(repository, id, revision, allowDownload = true, cancelled = { !request.isActive })
+                }
+            val resolvedRef = if (target === service.primaryModel) service.primaryModelRef else target.ref
+            infer(LeasedModel(service, lease, target, resolvedRef))
         }
     }
 
@@ -238,25 +263,21 @@ internal fun matchesGenerationModel(
     return name == requestedName && (requestedVersion == null || version == requestedVersion)
 }
 
-private suspend fun ChatService.awaitLocalModel(
-    model: String,
+/** Bootstrap the shared server without changing the configured default model. */
+private suspend fun ChatService.startLocalModel(
+    name: String,
+    version: String?,
     loader: MetalModelLoader,
-) {
-    val (name, version) = splitModelRef(model)
-    requireSafeModelSegment("id", name)
-    version?.let { requireSafeModelSegment("version", it) }
-    val previous = config.snapshot()
-    if (previous.modelName != name || previous.modelVersion != version) {
-        applySettings(RuntimeSettingsRequest(modelName = name, modelVersion = version.orEmpty()))
-    } else if (metalOrNull() == null && loader.modelLoadProgress().state != "loading") {
-        loader.requestMetalLoad(name, previous.modelRepositoryPath, "request")
+): TritonMetalService {
+    if (loader.modelLoadProgress().state == "loading") {
+        loader.streamModelLoad().last()
+        metalOrNull()?.let { return it }
     }
+    check(wantsMetal(config.snapshot())) { "The selected backend does not provide local Triton inference" }
+    loader.requestMetalLoad(name, config.snapshot().modelRepositoryPath, "request", version)
     val load = loader.streamModelLoad().last()
-    check(
-        load.state == "ready" && metalOrNull()?.modelName == name &&
-            (version == null || loader.loadedRemote.get()?.version == version),
-    ) {
-        load.error ?: "Could not load `$model`: ${load.message}"
+    return checkNotNull(metalOrNull()?.takeIf { load.state == "ready" }) {
+        load.error ?: "Could not load `$name`: ${load.message}"
     }
 }
 

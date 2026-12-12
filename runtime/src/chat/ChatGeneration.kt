@@ -37,10 +37,11 @@ internal class ChatGeneration(
             } else {
                 null
             }
+        val localModel = leased?.ref ?: metal?.modelName
         val started = System.nanoTime()
         val response =
             if (metal != null) {
-                metalReply(metal, input, backend.label(leased?.service?.modelName ?: snap.modelName), leased?.lease, enableThinking)
+                metalReply(metal, input, backend.label(localModel ?: snap.modelName), leased, enableThinking)
             } else {
                 generate(backend, snap, input)
             }
@@ -49,7 +50,7 @@ internal class ChatGeneration(
             if (backend == ChatBackend.Echo) {
                 requestedModel?.takeIf { it.isNotBlank() } ?: "echo"
             } else {
-                metal?.modelName ?: backend.modelId(snap.modelName.ifBlank { "metal" })
+                localModel ?: backend.modelId(snap.modelName.ifBlank { "metal" })
             }
         record(
             response,
@@ -57,7 +58,7 @@ internal class ChatGeneration(
             messages.joinToString(" ") { it.second },
             started,
         )
-        return GeneratedReply(response, metal?.modelName)
+        return GeneratedReply(response, localModel)
     }
 
     private fun selectBackend(
@@ -146,7 +147,7 @@ internal class ChatGeneration(
         metal: TritonMetalService,
         input: ChatInput,
         mode: String,
-        lease: LeaseGate.Lease? = null,
+        leased: LeasedModel? = null,
         enableThinking: Boolean = true,
     ): ChatResponse {
         val result =
@@ -155,7 +156,7 @@ internal class ChatGeneration(
                 maxTokens = input.maxTokens,
                 temperature = input.temperature,
                 includeMetrics = true,
-                lease = lease,
+                selected = leased,
             )
         val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
         return ChatResponse(reply = result.reply, metrics = metrics, mode = mode)
@@ -203,6 +204,8 @@ internal data class GeneratedReply(
 internal data class LeasedModel(
     val service: TritonMetalService,
     val lease: LeaseGate.Lease,
+    val model: TritonModel,
+    val ref: String,
 )
 
 private const val NANOS_PER_MILLISECOND = 1_000_000L

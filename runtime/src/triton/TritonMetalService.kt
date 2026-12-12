@@ -20,6 +20,7 @@ import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ApiVersion
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ErrorDelete
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_InferenceRequestAddRequestedOutput
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_MEMORY_CPU
+import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_MODEL_CONTROL_EXPLICIT
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_MessageDelete
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_MessageSerializeToJson
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ResponseAllocatorDelete
@@ -33,7 +34,10 @@ import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ServerOptionsD
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ServerOptionsNew
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ServerOptionsSetBackendDirectory
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ServerOptionsSetLogInfo
+import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ServerOptionsSetModelControlMode
 import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ServerOptionsSetModelRepositoryPath
+import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ServerOptionsSetStartupModel
+import org.bytedeco.tritonserver.global.tritonserver.TRITONSERVER_ServerOptionsSetStrictReadiness
 import org.bytedeco.tritonserver.tritonserver.TRITONSERVER_Error
 import org.bytedeco.tritonserver.tritonserver.TRITONSERVER_Message
 import org.bytedeco.tritonserver.tritonserver.TRITONSERVER_ResponseAllocator
@@ -197,12 +201,14 @@ class TritonMetalService(
      * True when the model's backend batches overlapping requests itself, so callers may hold
      * shared generation leases. Other backends serialize generation and need exclusive leases.
      */
-    val concurrentGeneration: Boolean
-    private val automaticMaxTokens: Boolean
+    val concurrentGeneration: Boolean get() = primaryModel.concurrentGeneration
+    private val models: TritonModels
+    internal val primaryModel: TritonModel
 
     /** Output contracts declared by the loaded Triton model, used to select startup warmups. */
-    val supportsEmbeddings: Boolean
-    val supportsChatGeneration: Boolean
+    val supportsEmbeddings: Boolean get() = primaryModel.supportsEmbeddings
+    val supportsChatGeneration: Boolean get() = primaryModel.supportsChatGeneration
+    internal val supportsImages: Boolean get() = primaryModel.supportsImages
 
     init {
         report("jni", "Loading native Triton bindings…", TRITON_PERCENT_JNI)
@@ -232,6 +238,10 @@ class TritonMetalService(
                 ),
                 "SetBackendDirectory",
             )
+            checkTriton(TRITONSERVER_ServerOptionsSetModelControlMode(options, TRITONSERVER_MODEL_CONTROL_EXPLICIT), "SetModelControlMode")
+            checkTriton(TRITONSERVER_ServerOptionsSetStartupModel(options, modelName), "SetStartupModel")
+            // Report readiness for the serving primary model even if an auxiliary load failed.
+            checkTriton(TRITONSERVER_ServerOptionsSetStrictReadiness(options, false), "SetStrictReadiness")
             checkTriton(TRITONSERVER_ServerOptionsSetLogInfo(options, true), "SetLogInfo")
 
             val loadingMsg =
@@ -273,12 +283,8 @@ class TritonMetalService(
             "TRITONSERVER_ResponseAllocatorNew",
         )
         allocator = alloc
-        val config = readModelConfig(server, modelName)
-        val outputs = modelOutputNames(config)
-        supportsEmbeddings = outputs?.contains("EMBEDDING") == true
-        supportsChatGeneration = outputs == null || outputs.contains("REPLY")
-        concurrentGeneration = schedulesConcurrently(config)
-        automaticMaxTokens = allowsAutomaticMaxTokens(config)
+        primaryModel = TritonModel(modelName, modelName, readModelConfig(server, modelName))
+        models = TritonModels(server, modelRepositoryPath.toAbsolutePath().normalize(), primaryModel)
 
         logger.info(
             "Started Triton Server (C API v{}, jniLoaderMs={}, serverNewMs={}) with modelRepository={} and backendDir={}",
@@ -306,6 +312,20 @@ class TritonMetalService(
 
     /** Set once by the loader before this service is published for generation. */
     internal var provisionedVersion: String? = null
+
+    internal val primaryModelRef: String get() = provisionedVersion?.let { "$modelName@$it" } ?: modelName
+
+    internal suspend fun loadModel(
+        ref: String,
+        repository: Path,
+        lease: LeaseGate.Lease,
+        provision: (String, String?) -> ProvisionedModel?,
+    ): TritonModel =
+        leases.infer(lease) {
+            val sameRepository = repository.toAbsolutePath().normalize().toString() == repositoryPath
+            val isPrimary = ref == primaryModelRef && (provisionedVersion != null || sameRepository)
+            if (isPrimary) primaryModel else models.load(ref, repository, provision)
+        }
 
     fun status(): TritonMetalStatus =
         leases.withLease(SERVICE_CLOSED) {
@@ -347,12 +367,14 @@ class TritonMetalService(
         maxTokens: Int?,
         temperature: Float,
         includeMetrics: Boolean,
-        lease: LeaseGate.Lease?,
+        selected: LeasedModel?,
     ): TritonGenerationResult =
-        leases.infer(lease) {
-            val limit = maxTokens ?: TRITON_DEFAULT_MAX_TOKENS.takeUnless { automaticMaxTokens }
+        leases.infer(selected?.lease) {
+            val target = selected?.model ?: primaryModel
+            check(target.supportsChatGeneration) { "Model `${target.ref}` does not provide REPLY output" }
+            val limit = maxTokens ?: TRITON_DEFAULT_MAX_TOKENS.takeUnless { target.automaticMaxTokens }
             val outputs =
-                dispatcher.infer(server, allocator, modelName, "", TRITON_GENERATE_TIMEOUT_SECONDS) { request ->
+                dispatcher.infer(server, allocator, target.nativeName, "", TRITON_GENERATE_TIMEOUT_SECONDS) { request ->
                     addString(request, "PROMPT", promptOrChatMl)
                     limit?.let { addInt32(request, "MAX_TOKENS", it) }
                     addFp32(request, "TEMPERATURE", temperature)
@@ -376,15 +398,22 @@ class TritonMetalService(
 
     suspend fun embed(texts: List<String>): List<FloatArray> = embedWithMetrics(texts).embeddings
 
-    suspend fun embedWithMetrics(texts: List<String>): TritonEmbedResult =
-        leases.infer {
+    suspend fun embedWithMetrics(texts: List<String>): TritonEmbedResult = embedWithMetrics(texts, primaryModel, null)
+
+    internal suspend fun embedWithMetrics(
+        texts: List<String>,
+        target: TritonModel,
+        lease: LeaseGate.Lease?,
+    ): TritonEmbedResult =
+        leases.infer(lease) {
+            check(target.supportsEmbeddings) { "Model `${target.ref}` does not provide EMBEDDING output" }
             require(texts.isNotEmpty()) { "embed texts must not be empty" }
             val embeddings = ArrayList<FloatArray>(texts.size)
             var totalMs = 0.0
             for (text in texts) {
                 val started = System.nanoTime()
                 val outputs =
-                    dispatcher.infer(server, allocator, modelName, "(embed)", TRITON_GENERATE_TIMEOUT_SECONDS) { request ->
+                    dispatcher.infer(server, allocator, target.nativeName, "(embed)", TRITON_GENERATE_TIMEOUT_SECONDS) { request ->
                         // Use PROMPT so existing chat model configs accept the request; the backend
                         // Embed path also accepts INPUT when task=embed declares it.
                         addString(request, "PROMPT", text, label = "PROMPT/embed")
@@ -421,15 +450,26 @@ class TritonMetalService(
         seed: Long = 0L,
         inferModelName: String? = null,
     ): TritonImageResult =
-        leases.infer {
-            val targetModel = inferModelName?.takeIf { it.isNotBlank() } ?: modelName
+        (leases.tryAcquire() ?: error(SERVICE_CLOSED)).use { lease ->
+            val ref = inferModelName?.takeIf { it.isNotBlank() } ?: primaryModelRef
+            val target = loadModel(ref, modelRepositoryPath, lease) { _, _ -> null }
+            generateImageWithMetrics(OpenAiImageGeneration(prompt, width, height, steps, seed, ref), target, lease)
+        }
+
+    internal suspend fun generateImageWithMetrics(
+        input: OpenAiImageGeneration,
+        target: TritonModel,
+        lease: LeaseGate.Lease?,
+    ): TritonImageResult =
+        leases.infer(lease) {
+            check(target.supportsImages) { "Model `${target.ref}` does not provide IMAGE output" }
             val outputs =
-                dispatcher.infer(server, allocator, targetModel, "(image)", TRITON_IMAGE_TIMEOUT_SECONDS) { request ->
-                    addString(request, "PROMPT", prompt, label = "PROMPT/image")
-                    addInt32(request, "WIDTH", width)
-                    addInt32(request, "HEIGHT", height)
-                    addInt32(request, "STEPS", steps)
-                    addInt64(request, "SEED", seed)
+                dispatcher.infer(server, allocator, target.nativeName, "(image)", TRITON_IMAGE_TIMEOUT_SECONDS) { request ->
+                    addString(request, "PROMPT", input.prompt, label = "PROMPT/image")
+                    addInt32(request, "WIDTH", input.width)
+                    addInt32(request, "HEIGHT", input.height)
+                    addInt32(request, "STEPS", input.steps)
+                    addInt64(request, "SEED", input.seed)
                     checkTriton(
                         TRITONSERVER_InferenceRequestAddRequestedOutput(request, "IMAGE"),
                         "AddRequestedOutput(IMAGE)",
@@ -537,7 +577,7 @@ private val modelConfigJson = Json { ignoreUnknownKeys = true }
 
 private const val LIBLLAMA_BACKEND = "libllama"
 
-private fun readModelConfig(
+internal fun readModelConfig(
     server: TRITONSERVER_Server,
     modelName: String,
 ): JsonObject? {

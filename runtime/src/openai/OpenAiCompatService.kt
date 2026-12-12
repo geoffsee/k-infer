@@ -38,7 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
 class OpenAiCompatService(
     private val chat: ChatService,
     private val client: OpenAiClient = HybridOpenAiClient(chat),
-    private val mediaBackend: (() -> OpenAiMediaBackend?) = { chat.metalOrNull()?.let(::MetalMediaBackend) },
+    private val mediaBackend: (() -> OpenAiMediaBackend?) = { LocalMediaBackend(chat) },
 ) {
     private val responses = ConcurrentHashMap<String, OpenAiResponseObject>()
     private val json = Json { ignoreUnknownKeys = true }
@@ -207,7 +207,6 @@ class OpenAiCompatService(
     fun getResponse(id: String): OpenAiResponseObject? = responses[id]
 
     suspend fun embeddings(request: OpenAiEmbeddingsRequest): OpenAiEmbeddingsResponse {
-        val model = chat.resolveEmbedModel(request.model)
         val texts = parseEmbeddingInput(request.input)
         require(texts.isNotEmpty()) { "input must not be empty" }
         val metal =
@@ -224,24 +223,11 @@ class OpenAiCompatService(
                         ),
                 )
 
-        // Native failures, including linkage errors, retain the existing 501 wire response.
-        @Suppress("TooGenericExceptionCaught")
+        val model = chat.resolveMediaModel(request.model, "embed", metal)
+
         val vectors =
-            try {
-                metal.embed(texts)
-            } catch (t: Throwable) {
-                throw OpenAiCompatException(
-                    status = 501,
-                    body =
-                        OpenAiErrorBody(
-                            message =
-                                "Embeddings failed on `${metal.modelName}`: ${t.message}. " +
-                                    "Ensure config.pbtxt declares output EMBEDDING (FP32) or parameters.task=embed.",
-                            type = "not_implemented_error",
-                            code = "embeddings_unavailable",
-                        ),
-                    cause = t,
-                )
+            inferMedia("Embeddings", model, "embeddings_unavailable", "Ensure the model declares an EMBEDDING (FP32) output.") {
+                metal.embed(texts, model)
             }
         val promptTokens = texts.sumOf { estimateResponseTokens(it) }
         return OpenAiEmbeddingsResponse(
@@ -275,38 +261,11 @@ class OpenAiCompatService(
                             code = "images_unavailable",
                         ),
                 )
-        val imageModel =
-            request.model?.takeIf { it.isNotBlank() }
-                ?: chat.listModelCapabilities().firstOrNull { it.second == "image" }?.first
-                ?: metal.modelName
+        val imageModel = chat.resolveMediaModel(request.model, "image", metal)
         val (width, height) = parseSize(request.size)
-        // Native failures, including linkage errors, retain the existing 501 wire response.
-        @Suppress("TooGenericExceptionCaught")
         val png =
-            try {
-                metal.generateImage(
-                    OpenAiImageGeneration(
-                        prompt = prompt,
-                        width = width,
-                        height = height,
-                        steps = IMAGE_STEPS,
-                        seed = prompt.hashCode().toLong(),
-                        inferModelName = imageModel,
-                    ),
-                )
-            } catch (t: Throwable) {
-                throw OpenAiCompatException(
-                    status = 501,
-                    body =
-                        OpenAiErrorBody(
-                            message =
-                                "Image generation failed on `$imageModel`: ${t.message}. " +
-                                    "Load a model with parameters.task=image.",
-                            type = "not_implemented_error",
-                            code = "images_unavailable",
-                        ),
-                    cause = t,
-                )
+            inferMedia("Image generation", imageModel, "images_unavailable", "Load a model with parameters.task=image.") {
+                metal.generateImage(OpenAiImageGeneration(prompt, width, height, IMAGE_STEPS, prompt.hashCode().toLong(), imageModel))
             }
         val b64 = Base64.getEncoder().encodeToString(png)
         return OpenAiImagesResponse(
@@ -318,21 +277,13 @@ class OpenAiCompatService(
     private fun resolveChatModel(requested: String?): String = chat.resolveChatModel(requested)
 }
 
-private fun ChatService.resolveChatModel(requested: String?): String {
-    val snap = config.snapshot()
-    val metal = metalOrNull()?.modelName
-    return requested?.takeIf { it.isNotBlank() }
-        ?: snap.modelName.takeIf { it.isNotBlank() }?.let { name -> snap.modelVersion?.let { "$name@$it" } ?: name }
-        ?: metal
-        ?: "echo"
-}
-
-private fun ChatService.resolveEmbedModel(requested: String?): String {
-    val embedNamed = listModelCapabilities().firstOrNull { it.second == "embed" }?.first
-    return requested?.takeIf { it.isNotBlank() }
-        ?: embedNamed
-        ?: resolveChatModel(null)
-}
+internal fun ChatService.resolveChatModel(requested: String?): String =
+    requested?.takeIf { it.isNotBlank() } ?: config.snapshot().let { snap ->
+        snap.modelName.takeIf { it.isNotBlank() }?.let { name -> snap.modelVersion?.let { "$name@$it" } ?: name }
+            ?: metalOrNull()?.takeIf { it.supportsChatGeneration }?.modelName
+            ?: snap.takeIf(::wantsMetal)?.let { listModelCapabilities().firstOrNull { it.second == "chat" }?.first }
+            ?: "echo"
+    }
 
 private fun parseResponsesInput(input: JsonElement?): List<Pair<String, String>> {
     if (input == null) return emptyList()
@@ -450,39 +401,3 @@ private fun sse(
     event: String,
     data: String,
 ): String = "event: $event\ndata: $data\n\n"
-
-/** Media inference port; the default adapter keeps inference in-process through Triton. */
-interface OpenAiMediaBackend {
-    val modelName: String
-
-    suspend fun embed(texts: List<String>): List<FloatArray>
-
-    suspend fun generateImage(request: OpenAiImageGeneration): ByteArray
-}
-
-data class OpenAiImageGeneration(
-    val prompt: String,
-    val width: Int,
-    val height: Int,
-    val steps: Int,
-    val seed: Long,
-    val inferModelName: String,
-)
-
-private class MetalMediaBackend(
-    private val metal: TritonMetalService,
-) : OpenAiMediaBackend {
-    override val modelName: String get() = metal.modelName
-
-    override suspend fun embed(texts: List<String>): List<FloatArray> = metal.embed(texts)
-
-    override suspend fun generateImage(request: OpenAiImageGeneration): ByteArray =
-        metal.generateImage(
-            prompt = request.prompt,
-            width = request.width,
-            height = request.height,
-            steps = request.steps,
-            seed = request.seed,
-            inferModelName = request.inferModelName,
-        )
-}

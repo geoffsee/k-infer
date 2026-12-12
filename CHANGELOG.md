@@ -33,6 +33,8 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Fixed
 
+- Route named local chat, embedding, and image requests to the requested model and version. Serve additional models from the local repository and verified model-store cache on demand through the same in-process Triton server.
+
 - libllama chat completions use the remaining sequence context when the caller omits an output limit.
 - Serving contract fixes found while validating GX10 models. All five predate the continuous-batching work. A request naming the reserved `echo` model now answers from the echo backend instead of the loaded local model. `finish_reason` reports `length` when a local backend stops at the requested token limit. Reported `completion_tokens` uses the backend's nested `inference.generated_tokens` counter and never exceeds the requested limit. `GET /v1/models` no longer lists model-store ids that loading refuses. A snapshot containing an unapplied adapter is refused with an actionable error instead of being served as its base model.
 - CodeRabbit follow-up: preserve service and caller timeout identities, reuse generation leases across model switches, validate the leased model version, and retain native teardown ownership through interruption. Harden scheduler allocation failure handling and benchmark/test synchronization. Second review round: non-allocating cancellation and shutdown completion, a Run-scoped worker marker instead of a reusable thread ID, overflow-safe admission, post-sampling first-token timestamps, and inline close when retirement races loader shutdown.
