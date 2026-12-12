@@ -50,7 +50,7 @@ class ChatService private constructor(
         val metal = loader.tritonMetal.get()
         val status = metal?.status()
         val load = loader.modelLoadProgress()
-        val remote = loader.loadedRemote.get()
+        val remote = loader.loadedRemote.get()?.takeIf { snap.modelName.isBlank() || it.modelName == snap.modelName }
         val available =
             (
                 config.availableModels() +
@@ -157,8 +157,9 @@ class ChatService private constructor(
         enableThinking: Boolean = true,
     ): GeneratedReply {
         val input = ChatInput.fromMessages(messages, maxTokens, temperature)
-        val requested = model?.trim()?.takeIf { it.isNotEmpty() && it != ECHO_MODEL_ID }
-        if (requested == null || !canRouteLocalChat(requested)) {
+        val requested = model?.trim()?.takeIf { it.isNotEmpty() }
+        val local = if (requested == null) defaultLocalChatModel() else requested.takeIf(::canRouteLocalChat)
+        if (local == null) {
             return components.generation.generateFromMessages(
                 messages,
                 input,
@@ -166,20 +167,28 @@ class ChatService private constructor(
                 enableThinking = enableThinking,
             )
         }
-        return withLocalModel(requested) { selected ->
-            if (selected.model.concurrentGeneration) {
-                components.generation.generateFromMessages(messages, input, selected, enableThinking = enableThinking)
-            } else {
-                selected.model.generationMutex.withLock {
-                    components.generation.generateFromMessages(messages, input, selected, enableThinking = enableThinking)
-                }
-            }
+        return withLocalChat(local) { selected ->
+            components.generation.generateFromMessages(messages, input, selected, enableThinking = enableThinking)
         }
     }
 
+    private suspend fun <T> withLocalChat(
+        ref: String,
+        infer: suspend (LeasedModel) -> T,
+    ): T =
+        withLocalModel(ref) { selected ->
+            if (selected.model.concurrentGeneration) {
+                infer(selected)
+            } else {
+                selected.model.generationMutex.withLock { infer(selected) }
+            }
+        }
+
+    private fun defaultLocalChatModel(): String? = resolveChatModel(null).takeIf(::canRouteLocalChat)
+
     private fun canRouteLocalChat(ref: String): Boolean {
         val snap = config.snapshot()
-        if (!wantsMetal(snap)) return false
+        if (ref == ECHO_MODEL_ID || !wantsMetal(snap)) return false
         return metalOrNull() != null || config.modelStore != null ||
             snap.preferredBackend == PreferredBackend.TritonMetal ||
             loader.modelLoadProgress().state == "loading" || splitModelRef(ref).first in config.availableModels()
@@ -189,10 +198,8 @@ class ChatService private constructor(
         ref: String,
         infer: suspend (LeasedModel) -> T,
     ): T {
-        val (name, version) = splitModelRef(ref)
-        requireSafeModelSegment("id", name)
+        val (name, version) = requireModelRef(ref)
         require(name != ECHO_MODEL_ID) { "The echo model does not provide Triton inference" }
-        if (ref != name) requireSafeModelSegment("version", version.orEmpty())
         val (service, lease, repository) =
             selectionMutex.withLock {
                 check(wantsMetal(config.snapshot())) { "The selected backend does not provide local Triton inference" }
@@ -203,19 +210,27 @@ class ChatService private constructor(
             }
         return lease.use {
             val request = currentCoroutineContext()
-            val target =
-                service.loadModel(ref, repository, lease) { id, revision ->
+            service.withModel(
+                ref,
+                repository,
+                lease,
+                provision = { id, revision ->
                     loader.provisioner.provision(repository, id, revision, allowDownload = true, cancelled = { !request.isActive })
-                }
-            val resolvedRef = if (target === service.primaryModel) service.primaryModelRef else target.ref
-            infer(LeasedModel(service, lease, target, resolvedRef))
+                },
+            ) { target ->
+                val resolvedRef = if (target.nativeName == service.modelName) service.primaryModelRef else target.ref
+                infer(LeasedModel(service, lease, target, resolvedRef))
+            }
         }
     }
 
     fun streamReply(
         sessionId: String,
         message: String,
-    ): Flow<StreamEvent> = components.generation.streamReply(sessionId, message)
+    ): Flow<StreamEvent> =
+        components.generation.streamReply(sessionId, message, ::defaultLocalChatModel) { ref, input ->
+            withLocalChat(ref) { selected -> components.generation.metalReply(input, selected) }
+        }
 
     fun metalOrNull(): TritonMetalService? = loader.tritonMetal.get()
 

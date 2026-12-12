@@ -1,6 +1,10 @@
 package org.gsio.kkt.runtime
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -49,6 +53,7 @@ import org.slf4j.LoggerFactory
 import java.nio.file.Path
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.seconds
 
 private const val TRITON_DEFAULT_MAX_TOKENS = 96
 
@@ -59,6 +64,10 @@ private const val TRITON_DEFAULT_IMAGE_STEPS = 4
 private const val TRITON_GENERATE_TIMEOUT_SECONDS = 180L
 
 private const val TRITON_IMAGE_TIMEOUT_SECONDS = 300L
+
+private const val DEFAULT_MODEL_IDLE_SECONDS = 300L
+
+private const val IDLE_CHECK_SECONDS = 15L
 
 private const val SERVICE_CLOSED = "The selected Triton service has closed"
 
@@ -109,6 +118,8 @@ class TritonMetalService(
         get() = weightInventory.totalBytes
 
     private val logger = LoggerFactory.getLogger(TritonMetalService::class.java)
+
+    private val idleSeconds = readModelIdleSeconds()
 
     private val nativeLoadMs =
         run {
@@ -284,7 +295,7 @@ class TritonMetalService(
         )
         allocator = alloc
         primaryModel = TritonModel(modelName, modelName, readModelConfig(server, modelName))
-        models = TritonModels(server, modelRepositoryPath.toAbsolutePath().normalize(), primaryModel)
+        models = TritonModels(server, modelRepositoryPath.toAbsolutePath().normalize(), primaryModel, ::verifyPrimaryArtifact)
 
         logger.info(
             "Started Triton Server (C API v{}, jniLoaderMs={}, serverNewMs={}) with modelRepository={} and backendDir={}",
@@ -299,6 +310,18 @@ class TritonMetalService(
 
     private val leases = LeaseGate()
 
+    private val idleMaintenance =
+        idleSeconds.takeIf { it > 0 }?.let { seconds ->
+            CoroutineScope(Dispatchers.IO).launch {
+                while (isActive) {
+                    delay(minOf(seconds, IDLE_CHECK_SECONDS).seconds)
+                    leases.tryAcquire()?.use {
+                        models.expireIdle(seconds.seconds.inWholeNanoseconds, dispatcher::hasPendingRequests)
+                    }
+                }
+            }
+        }
+
     /** Native requests submitted to Triton that have not been fully completed and released. */
     internal val pendingNativeRequests: Int get() = dispatcher.pendingRequests
 
@@ -311,20 +334,41 @@ class TritonMetalService(
     internal fun tryGenerationLease(): LeaseGate.Lease? = leases.tryAcquire()
 
     /** Set once by the loader before this service is published for generation. */
-    internal var provisionedVersion: String? = null
+    internal var primaryArtifact: ProvisionedModel? = null
 
-    internal val primaryModelRef: String get() = provisionedVersion?.let { "$modelName@$it" } ?: modelName
+    internal val primaryModelRef: String get() = primaryArtifact?.let { "$modelName@${it.version}" } ?: modelName
 
-    internal suspend fun loadModel(
+    private fun verifyPrimaryArtifact() {
+        val artifact = primaryArtifact ?: return
+        val entry = ModelCache(ModelCache.defaultRoot()).find(artifact.modelName, artifact.version)
+        check(entry?.manifestHash == artifact.manifestHash && entry.repository == artifact.repository) {
+            "Cached artifact `$primaryModelRef` is unavailable"
+        }
+    }
+
+    internal suspend fun <T> withModel(
         ref: String,
         repository: Path,
         lease: LeaseGate.Lease,
         provision: (String, String?) -> ProvisionedModel?,
-    ): TritonModel =
+        infer: suspend (TritonModel) -> T,
+    ): T =
         leases.infer(lease) {
             val sameRepository = repository.toAbsolutePath().normalize().toString() == repositoryPath
-            val isPrimary = ref == primaryModelRef && (provisionedVersion != null || sameRepository)
-            if (isPrimary) primaryModel else models.load(ref, repository, provision)
+            val isPrimary = ref == primaryModelRef && (primaryArtifact != null || sameRepository)
+            val target = if (isPrimary) models.acquirePrimary() else models.acquire(ref, repository, provision)
+            try {
+                infer(target)
+            } finally {
+                target.release()
+            }
+        }
+
+    private suspend fun <T> withPrimaryModel(infer: suspend (LeasedModel) -> T): T =
+        (leases.tryAcquire() ?: error(SERVICE_CLOSED)).use { lease ->
+            withModel(primaryModelRef, modelRepositoryPath, lease, { _, _ -> null }) { target ->
+                infer(LeasedModel(this, lease, target, primaryModelRef))
+            }
         }
 
     fun status(): TritonMetalStatus =
@@ -368,9 +412,12 @@ class TritonMetalService(
         temperature: Float,
         includeMetrics: Boolean,
         selected: LeasedModel?,
-    ): TritonGenerationResult =
-        leases.infer(selected?.lease) {
-            val target = selected?.model ?: primaryModel
+    ): TritonGenerationResult {
+        if (selected == null) {
+            return withPrimaryModel { generateWithMetricsUnderLease(promptOrChatMl, maxTokens, temperature, includeMetrics, it) }
+        }
+        return leases.infer(selected.lease) {
+            val target = selected.model
             check(target.supportsChatGeneration) { "Model `${target.ref}` does not provide REPLY output" }
             val limit = maxTokens ?: TRITON_DEFAULT_MAX_TOKENS.takeUnless { target.automaticMaxTokens }
             val outputs =
@@ -395,10 +442,11 @@ class TritonMetalService(
                 jniRoundTripMs = outputs.roundTripMs,
             )
         }
+    }
 
     suspend fun embed(texts: List<String>): List<FloatArray> = embedWithMetrics(texts).embeddings
 
-    suspend fun embedWithMetrics(texts: List<String>): TritonEmbedResult = embedWithMetrics(texts, primaryModel, null)
+    suspend fun embedWithMetrics(texts: List<String>): TritonEmbedResult = withPrimaryModel { embedWithMetrics(texts, it.model, it.lease) }
 
     internal suspend fun embedWithMetrics(
         texts: List<String>,
@@ -414,9 +462,7 @@ class TritonMetalService(
                 val started = System.nanoTime()
                 val outputs =
                     dispatcher.infer(server, allocator, target.nativeName, "(embed)", TRITON_GENERATE_TIMEOUT_SECONDS) { request ->
-                        // Use PROMPT so existing chat model configs accept the request; the backend
-                        // Embed path also accepts INPUT when task=embed declares it.
-                        addString(request, "PROMPT", text, label = "PROMPT/embed")
+                        addString(request, target.embeddingInput, text, label = "${target.embeddingInput}/embed")
                         checkTriton(
                             TRITONSERVER_InferenceRequestAddRequestedOutput(request, "EMBEDDING"),
                             "AddRequestedOutput(EMBEDDING)",
@@ -452,8 +498,9 @@ class TritonMetalService(
     ): TritonImageResult =
         (leases.tryAcquire() ?: error(SERVICE_CLOSED)).use { lease ->
             val ref = inferModelName?.takeIf { it.isNotBlank() } ?: primaryModelRef
-            val target = loadModel(ref, modelRepositoryPath, lease) { _, _ -> null }
-            generateImageWithMetrics(OpenAiImageGeneration(prompt, width, height, steps, seed, ref), target, lease)
+            withModel(ref, modelRepositoryPath, lease, { _, _ -> null }) { target ->
+                generateImageWithMetrics(OpenAiImageGeneration(prompt, width, height, steps, seed, ref), target, lease)
+            }
         }
 
     internal suspend fun generateImageWithMetrics(
@@ -487,6 +534,7 @@ class TritonMetalService(
         }
 
     override fun close() {
+        idleMaintenance?.cancel()
         if (!leases.closeAndAwait()) return
         TRITONSERVER_ServerDelete(server)?.let { TRITONSERVER_ErrorDelete(it) }
         TRITONSERVER_ResponseAllocatorDelete(allocator)?.let { TRITONSERVER_ErrorDelete(it) }
@@ -556,6 +604,13 @@ class TritonMetalService(
                 )
                 null
             }
+    }
+}
+
+private fun readModelIdleSeconds(): Long {
+    val configured = System.getenv("K_INFER_MODEL_IDLE_SECONDS") ?: return DEFAULT_MODEL_IDLE_SECONDS
+    return requireNotNull(configured.toLongOrNull()?.takeIf { it >= 0 }) {
+        "K_INFER_MODEL_IDLE_SECONDS must be a nonnegative integer"
     }
 }
 

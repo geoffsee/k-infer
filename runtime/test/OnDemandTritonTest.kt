@@ -3,7 +3,9 @@ package org.gsio.kkt.runtime
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.gsio.kkt.OpenAiImagesRequest
 import org.gsio.kkt.OpenAiImagesResponse
 import java.net.InetSocketAddress
@@ -43,7 +45,7 @@ class OnDemandTritonTest {
                     assertFailsWith<IllegalStateException> {
                         val lease = assertNotNull(service.tryGenerationLease())
                         lease.use {
-                            service.loadModel("missing", startup, lease) { _, _ -> null }
+                            service.withModel("missing", startup, lease, { _, _ -> null }) { error("Unexpected model") }
                         }
                     }
                     assertUnknownVersionFails(service, startup)
@@ -51,30 +53,65 @@ class OnDemandTritonTest {
                     val secondary = primary.copy(prompt = "secondary", inferModelName = "$IMAGE_MODEL@v2")
                     coroutineScope {
                         val first = async { service.generateImage(prompt = primary.prompt, width = 64, height = 64, steps = 1) }
-                        val second =
-                            async {
-                                val lease = assertNotNull(service.tryGenerationLease())
-                                lease.use {
-                                    val selected =
-                                        service.loadModel(secondary.inferModelName, startup, lease) { id, version ->
-                                            assertEquals(IMAGE_MODEL, id)
-                                            assertEquals("v2", version)
-                                            ProvisionedModel(other, id, "v2", "fixture")
-                                        }
-                                    assertEquals(secondary.inferModelName, selected.ref)
-                                    assertTrue(selected.nativeName != service.modelName)
-                                    assertSame(
-                                        selected,
-                                        service.loadModel(secondary.inferModelName, startup, lease) { _, _ ->
-                                            error("An already loaded model should be reused without provisioning again")
-                                        },
-                                    )
-                                    service.generateImageWithMetrics(secondary, selected, lease).pngBytes
-                                }
-                            }
+                        val second = async { generateVersionedImage(service, startup, other, secondary) }
                         assertTrue(first.await().isNotEmpty())
                         assertTrue(second.await().isNotEmpty())
                     }
+                    assertTrue(service.status().modelReady)
+                }
+            } finally {
+                fixtures.toFile().deleteRecursively()
+            }
+        }
+
+    private suspend fun generateVersionedImage(
+        service: TritonMetalService,
+        startup: Path,
+        other: Path,
+        secondary: OpenAiImageGeneration,
+    ): ByteArray {
+        val lease = assertNotNull(service.tryGenerationLease())
+        return lease.use {
+            service.withModel(
+                secondary.inferModelName,
+                startup,
+                lease,
+                provision = { id, version ->
+                    assertEquals(IMAGE_MODEL, id)
+                    assertEquals("v2", version)
+                    ProvisionedModel(other, id, "v2", "fixture")
+                },
+            ) { selected ->
+                assertEquals(secondary.inferModelName, selected.ref)
+                assertTrue(selected.nativeName != service.modelName)
+                service.withModel(secondary.inferModelName, startup, lease, { _, _ -> error("Model was already loaded") }) {
+                    assertSame(selected, it)
+                }
+                service.generateImageWithMetrics(secondary, selected, lease).pngBytes
+            }
+        }
+    }
+
+    @Test
+    fun idleModelUnloadsAfterItsLastLeaseAndReloadsOnRequest() =
+        runBlocking {
+            if (System.getenv("K_INFER_TEST_ON_DEMAND_METAL") != "true") return@runBlocking
+            if (System.getenv("K_INFER_MODEL_IDLE_SECONDS") != "1") return@runBlocking
+            val fixtures = createTempDirectory("k-infer-idle")
+            try {
+                val repository = writeImageModel(fixtures)
+                val triton = assertNotNull(TritonMetalService.tryCreateFromEnvironment(repository.toString(), modelName = IMAGE_MODEL))
+                triton.use { service ->
+                    val lease = assertNotNull(service.tryGenerationLease())
+                    lease.use {
+                        service.withModel(IMAGE_MODEL, repository, lease, { _, _ -> null }) {
+                            delay(2100)
+                            assertTrue(service.status().modelReady)
+                        }
+                    }
+                    awaitIdleUnload(service)
+                    assertTrue(service.status().serverReady)
+                    assertTrue(service.generateImage("Reload", 64, 64, 1).isNotEmpty())
                     assertTrue(service.status().modelReady)
                 }
             } finally {
@@ -114,6 +151,9 @@ class OnDemandTritonTest {
                     assertEquals(1, store.manifestDownloads.get())
                     val sameServer = assertNotNull(chat.metalOrNull())
                     assertPng(api.images(request.copy(model = IMAGE_MODEL)))
+                    writeImageModel(repository, "added-image")
+                    assertPng(api.images(request.copy(model = "added-image")))
+                    assertPng(api.images(request.copy(model = IMAGE_MODEL)))
                     chat.withLocalModel(IMAGE_MODEL) { local ->
                         assertEquals(IMAGE_MODEL, local.ref)
                         assertTrue(local.model.nativeName != sameServer.modelName)
@@ -121,12 +161,23 @@ class OnDemandTritonTest {
                     assertSame(sameServer, chat.metalOrNull())
                     assertEquals(IMAGE_MODEL, chat.config.snapshot().modelName)
                     assertEquals(null, chat.config.snapshot().modelVersion)
+                    if (System.getenv("K_INFER_MODEL_IDLE_SECONDS") == "1") {
+                        awaitIdleUnload(sameServer)
+                        assertPng(api.images(request))
+                        assertEquals(1, store.manifestDownloads.get())
+                    }
                 }
             } finally {
                 store.close()
                 fixtures.toFile().deleteRecursively()
             }
         }
+
+    private suspend fun awaitIdleUnload(service: TritonMetalService) {
+        withTimeout(6000) {
+            while (service.status().modelReady) delay(50)
+        }
+    }
 
     private fun assertPng(response: OpenAiImagesResponse) {
         assertTrue(assertNotNull(response.data.single().b64Json).startsWith("iVBORw0KGgo"))
@@ -139,17 +190,22 @@ class OnDemandTritonTest {
         val failure =
             assertFailsWith<IllegalStateException> {
                 val lease = assertNotNull(service.tryGenerationLease())
-                lease.use { service.loadModel("$IMAGE_MODEL@unknown", repository, lease) { _, _ -> null } }
+                lease.use {
+                    service.withModel("$IMAGE_MODEL@unknown", repository, lease, { _, _ -> null }) { error("Unexpected model") }
+                }
             }
         assertTrue("version" in failure.message.orEmpty())
     }
 
-    private fun writeImageModel(repository: Path): Path {
-        val model = repository.resolve(IMAGE_MODEL)
+    private fun writeImageModel(
+        repository: Path,
+        name: String = IMAGE_MODEL,
+    ): Path {
+        val model = repository.resolve(name)
         Files.createDirectories(model.resolve("1"))
         model.resolve("config.pbtxt").writeText(
             """
-            name: "$IMAGE_MODEL"
+            name: "$name"
             backend: "metal"
             max_batch_size: 0
             input [

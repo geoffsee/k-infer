@@ -209,6 +209,10 @@ class OpenAiCompatService(
     suspend fun embeddings(request: OpenAiEmbeddingsRequest): OpenAiEmbeddingsResponse {
         val texts = parseEmbeddingInput(request.input)
         require(texts.isNotEmpty()) { "input must not be empty" }
+        request.model
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::requireModelRef)
         val metal =
             mediaBackend()
                 ?: throw OpenAiCompatException(
@@ -248,6 +252,10 @@ class OpenAiCompatService(
     suspend fun images(request: OpenAiImagesRequest): OpenAiImagesResponse {
         val prompt = request.prompt.trim()
         require(prompt.isNotEmpty()) { "prompt must not be blank" }
+        request.model
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::requireModelRef)
         val metal =
             mediaBackend()
                 ?: throw OpenAiCompatException(
@@ -280,7 +288,7 @@ class OpenAiCompatService(
 internal fun ChatService.resolveChatModel(requested: String?): String =
     requested?.takeIf { it.isNotBlank() } ?: config.snapshot().let { snap ->
         snap.modelName.takeIf { it.isNotBlank() }?.let { name -> snap.modelVersion?.let { "$name@$it" } ?: name }
-            ?: metalOrNull()?.takeIf { it.supportsChatGeneration }?.modelName
+            ?: metalOrNull()?.takeIf { it.supportsChatGeneration }?.primaryModelRef
             ?: snap.takeIf(::wantsMetal)?.let { listModelCapabilities().firstOrNull { it.second == "chat" }?.first }
             ?: "echo"
     }

@@ -139,6 +139,7 @@ internal class TritonOutputs(
  */
 internal class TritonRequestDispatcher : AutoCloseable {
     private class InFlight(
+        val modelName: String,
         val token: BytePointer,
         val inputs: TritonRequestInputs,
     ) {
@@ -156,6 +157,8 @@ internal class TritonRequestDispatcher : AutoCloseable {
 
     /** Requests submitted to Triton whose final response or release has not arrived yet. */
     val pendingRequests: Int get() = inFlight.size
+
+    fun hasPendingRequests(modelName: String): Boolean = inFlight.values.any { it.modelName == modelName }
 
     /** Diagnostic counters: submissions, final callbacks, releases, duplicate final callbacks. */
     val lifecycleCounts: LongArray
@@ -250,7 +253,7 @@ internal class TritonRequestDispatcher : AutoCloseable {
         label: String,
         build: TritonRequestInputs.(TRITONSERVER_InferenceRequest) -> Unit,
     ): InFlight {
-        val entry = InFlight(BytePointer(1L), TritonRequestInputs())
+        val entry = InFlight(modelName, BytePointer(1L), TritonRequestInputs())
         inFlight[entry.token.address()] = entry
         var submitted = false
         try {

@@ -4,7 +4,9 @@
 
 There is no background synchronization or download at startup. Selecting a model in the app, posting to `/settings`, or naming it in a local chat, embedding, or image request fetches missing weights on demand. Use `id@version` to select an exact artifact version.
 
-The first local request can start the in-process Triton server. Later requests load their models into that server using the local repository or their verified cached artifact repositories. Concurrent requests share the load, and inference is routed by model. Models stay loaded until the local service is replaced through settings or shuts down. A load that exceeds available resources returns an error for that model; select a new default through settings to release the current service's models.
+The first local request can start the in-process Triton server. Later requests load their models into that server using the local repository or their verified cached artifact repositories. Concurrent requests share the load, and inference is routed by model.
+
+Triton unloads models after five minutes without active requests by default. The next request reloads the model from its local repository or cache. Set `K_INFER_MODEL_IDLE_SECONDS` to change the interval, or set it to `0` to keep models resident. If a load exceeds available resources, that request returns an error.
 
 ## Configure
 
