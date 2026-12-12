@@ -37,6 +37,13 @@ internal fun splitModelRef(ref: String): Pair<String, String?> {
     return if (at < 0) ref to null else ref.substring(0, at) to ref.substring(at + 1).takeIf { it.isNotEmpty() }
 }
 
+internal fun requireModelRef(ref: String): Pair<String, String?> {
+    val (id, version) = splitModelRef(ref)
+    requireSafeModelSegment("id", id)
+    if (ref != id) requireSafeModelSegment("version", version.orEmpty())
+    return id to version
+}
+
 /** One model location discovered from an S3 object key. */
 data class StoredModel(
     val id: String,

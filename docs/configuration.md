@@ -11,6 +11,7 @@ The server starts with `KInferConfig.fromEnv()`. Embedded callers can pass `KInf
 | `TRITON_MODEL_NAME` | Empty; native loader selects the alphabetically first directory containing `config.pbtxt` |
 | `TRITON_MODEL_VERSION` | Empty; selects a version of a model-store artifact for on-demand provisioning |
 | `K_INFER_MODEL_CACHE` | Absolute model cache root override; see [model store](model-store.md) |
+| `K_INFER_MODEL_IDLE_SECONDS` | Seconds before Triton unloads an idle model. Defaults to `300`. Set to `0` to disable idle unloading. |
 | `TRITON_RUNTIME_DIR` | Explicit complete native bundle with `manifest.json`; overrides the runtime selected by `TRITON_HOME` |
 | `TRITON_HOME` | Unset; explicit manifest-backed runtime and default `backends/`; CMake requires an explicit SDK input |
 | `TRITON_BACKEND_DIR` | Explicit parent of `metal/` or `cuda/`; requires `TRITON_RUNTIME_DIR` or `TRITON_HOME` |

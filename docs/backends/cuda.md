@@ -72,7 +72,7 @@ Publish a k-infer model artifact with `backend: "libllama"` in its Triton config
 
 The in-process `libllama` backend also supports last-token embeddings from GGUF models. Convert the public `Qwen/Qwen3-Embedding-0.6B` checkpoint to F16 with the pinned llama.cpp `convert_hf_to_gguf.py`, then place `model.gguf` in `qwen3-embedding-0.6b/1/`. The sample Triton config is [`kernels/triton-libllama-backend/examples/qwen3-embedding-0.6b/config.pbtxt`](../../kernels/triton-libllama-backend/examples/qwen3-embedding-0.6b/config.pbtxt); adjust the model name and context limits to match the files and deployment.
 
-Load that model as the active local model (for example, set `TRITON_MODEL_REPOSITORY` and `TRITON_MODEL_NAME=qwen3-embedding-0.6b`) and use the existing `POST /v1/embeddings` endpoint. It returns 1024-dimensional, L2-normalized vectors. The request's `model` field should name the already-loaded model; it does not switch the local model by itself.
+Put the model in the configured Triton repository or publish it to the model store. Send `"model":"qwen3-embedding-0.6b"` to `POST /v1/embeddings`. The request loads the named model as needed and returns 1024-dimensional, L2-normalized vectors.
 
 Inputs are tokenized as provided. For retrieval queries, prepend the Qwen3 query instruction exactly, followed by a newline and `Query:`; documents use no prefix:
 

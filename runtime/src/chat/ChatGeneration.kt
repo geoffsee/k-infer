@@ -30,17 +30,17 @@ internal class ChatGeneration(
         val snap = config.snapshot()
         val explicitEcho = requestedModel?.trim() == ECHO_MODEL_ID
         if (leased == null && !explicitEcho) loadingMessage(snap)?.let { error(it) }
-        val backend = selectBackend(snap, leased, explicitEcho)
-        val metal =
-            leased?.service ?: if (backend == ChatBackend.Metal) {
-                loader.tritonMetal.get() ?: error("Metal backend selected but no model is loaded.")
-            } else {
-                null
+        val backend =
+            when {
+                leased != null -> ChatBackend.Metal
+                explicitEcho -> ChatBackend.Echo
+                else -> ChatBackend.resolve(snap, metalAvailable = false)
             }
+        val localModel = leased?.ref
         val started = System.nanoTime()
         val response =
-            if (metal != null) {
-                metalReply(metal, input, backend.label(leased?.service?.modelName ?: snap.modelName), leased?.lease, enableThinking)
+            if (leased != null) {
+                metalReply(input, leased, enableThinking)
             } else {
                 generate(backend, snap, input)
             }
@@ -49,7 +49,7 @@ internal class ChatGeneration(
             if (backend == ChatBackend.Echo) {
                 requestedModel?.takeIf { it.isNotBlank() } ?: "echo"
             } else {
-                metal?.modelName ?: backend.modelId(snap.modelName.ifBlank { "metal" })
+                localModel ?: backend.modelId(snap.modelName.ifBlank { "metal" })
             }
         record(
             response,
@@ -57,28 +57,16 @@ internal class ChatGeneration(
             messages.joinToString(" ") { it.second },
             started,
         )
-        return GeneratedReply(response, metal?.modelName)
+        return GeneratedReply(response, localModel)
     }
-
-    private fun selectBackend(
-        snap: RuntimeConfig.State,
-        leased: LeasedModel?,
-        explicitEcho: Boolean,
-    ): ChatBackend =
-        when {
-            leased != null -> ChatBackend.Metal
-
-            // The reserved echo id is a backend selection, not a name for the loaded model.
-            explicitEcho -> ChatBackend.Echo
-
-            else -> ChatBackend.resolve(snap, loader.tritonMetal.get() != null)
-        }
 
     // Streaming is a user-facing error boundary; provider/JNI exceptions become actionable events.
     @Suppress("TooGenericExceptionCaught")
     fun streamReply(
         sessionId: String,
         message: String,
+        defaultLocalModel: () -> String? = { null },
+        generateLocal: suspend (String, ChatInput) -> ChatResponse = { _, _ -> error("No local inference route") },
     ): Flow<StreamEvent> =
         flow {
             val trimmed = message.trim()
@@ -89,19 +77,20 @@ internal class ChatGeneration(
                 emit(StreamEvent("error", message = loading, hint = "Watch load progress, then send again.", mode = "loading"))
                 return@flow
             }
-            val backend = ChatBackend.resolve(snap, loader.tritonMetal.get() != null)
-            emit(StreamEvent(type = "status", mode = backend.label(snap.modelName)))
+            val localModel = defaultLocalModel()
+            val backend = ChatBackend.resolve(snap, metalAvailable = localModel != null)
+            val model = backend.modelId(localModel ?: snap.modelName)
+            emit(StreamEvent(type = "status", mode = backend.label(model)))
             val history = sessions.history(sessionId)
             val started = System.nanoTime()
             try {
                 val input = ChatInput(SYSTEM_PROMPT, synchronized(history) { history.toList() }, trimmed, temperature = 0.0f)
-                val response = generate(backend, snap, input)
+                val response = if (localModel == null) generate(backend, snap, input) else generateLocal(localModel, input)
                 if (backend != ChatBackend.Echo) currentCoroutineContext().ensureActive()
                 response.metrics?.let { config.lastMetrics = it }
                 emitChunks(response.reply)
                 response.metrics?.let { emit(StreamEvent(type = "metrics", metrics = it)) }
                 synchronized(history) { appendTurn(history, trimmed, response.reply) }
-                val model = backend.modelId(loader.tritonMetal.get()?.modelName ?: snap.modelName.ifBlank { "metal" })
                 record(response, model, trimmed, started)
                 emit(StreamEvent(type = "done"))
             } catch (_: CancellationException) {
@@ -125,11 +114,7 @@ internal class ChatGeneration(
         val mode = backend.label(snap.modelName)
         return when (backend) {
             ChatBackend.Metal -> {
-                metalReply(
-                    loader.tritonMetal.get() ?: error("Metal backend selected but no model is loaded."),
-                    input,
-                    mode,
-                )
+                error("Local inference requires a model lease")
             }
 
             ChatBackend.OpenAI, ChatBackend.Groq -> {
@@ -142,23 +127,21 @@ internal class ChatGeneration(
         }
     }
 
-    private suspend fun metalReply(
-        metal: TritonMetalService,
+    suspend fun metalReply(
         input: ChatInput,
-        mode: String,
-        lease: LeaseGate.Lease? = null,
+        leased: LeasedModel,
         enableThinking: Boolean = true,
     ): ChatResponse {
         val result =
-            metal.generateWithMetricsUnderLease(
+            leased.service.generateWithMetricsUnderLease(
                 promptOrChatMl = buildChatMlPrompt(input, enableThinking),
                 maxTokens = input.maxTokens,
                 temperature = input.temperature,
                 includeMetrics = true,
-                lease = lease,
+                selected = leased,
             )
         val metrics = MetricsParser.fromMetalJson(result.metricsJson, result.jniRoundTripMs)
-        return ChatResponse(reply = result.reply, metrics = metrics, mode = mode)
+        return ChatResponse(reply = result.reply, metrics = metrics, mode = ChatBackend.Metal.label(leased.ref))
     }
 
     private suspend fun cloudReply(
@@ -203,6 +186,8 @@ internal data class GeneratedReply(
 internal data class LeasedModel(
     val service: TritonMetalService,
     val lease: LeaseGate.Lease,
+    val model: TritonModel,
+    val ref: String,
 )
 
 private const val NANOS_PER_MILLISECOND = 1_000_000L

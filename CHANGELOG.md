@@ -8,6 +8,8 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Added
 
+- Automatically unload idle Triton models after five minutes by default. Configure the interval with `K_INFER_MODEL_IDLE_SECONDS`.
+
 - Chat Completions accepts `chat_template_kwargs.enable_thinking` for local ChatML models.
 - Experimental in-process Triton libllama benchmark for LFM3-1.7B BF16 on GX10. See the [benchmark runner](kernels/triton-libllama-backend/bench/README.md).
 - Continuous batching for the libllama backend: overlapping requests for the same GGUF model decode together, with configurable active sequences, a bounded FIFO queue, and a shared KV token budget. Defaults keep 4096 tokens per request. Non-batching backends still serialize generation. See [concurrent libllama requests](docs/backends/cuda.md#concurrent-libllama-requests).
@@ -32,6 +34,8 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 - Desktop registers one server shutdown hook per composition instead of adding one on every recomposition.
 
 ### Fixed
+
+- Route named local chat, embedding, and image requests to the requested model and version. Serve additional models from the local repository and verified model-store cache on demand through the same in-process Triton server.
 
 - libllama chat completions use the remaining sequence context when the caller omits an output limit.
 - Serving contract fixes found while validating GX10 models. All five predate the continuous-batching work. A request naming the reserved `echo` model now answers from the echo backend instead of the loaded local model. `finish_reason` reports `length` when a local backend stops at the requested token limit. Reported `completion_tokens` uses the backend's nested `inference.generated_tokens` counter and never exceeds the requested limit. `GET /v1/models` no longer lists model-store ids that loading refuses. A snapshot containing an unapplied adapter is refused with an actionable error instead of being served as its base model.

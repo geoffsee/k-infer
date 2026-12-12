@@ -38,7 +38,7 @@ When `scripts/dev-web.sh` starts the server, its log is `build/dev-server.log`. 
 
 There is no implicit `/opt/tritonserver`, home SDK, or preset-build discovery. Remove `LD_PRELOAD`, `LD_LIBRARY_PATH`, and `DYLD_*` before loading local inference. See [native distributions](native-distributions.md).
 
-The `/health` endpoint can return HTTP 200 while a model is still loading or unavailable. Wait for the reported model-load state, not only HTTP reachability.
+The `/health` endpoint can return HTTP 200 while a model is still loading or unavailable. Wait for the reported model-load state, not only HTTP reachability. After idle unloading, `modelReady` can be false while `serverReady` remains true. The next inference request reloads the model.
 
 ## Load failed or stalled
 

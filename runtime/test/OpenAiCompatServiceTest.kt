@@ -262,10 +262,17 @@ class OpenAiCompatServiceTest {
 private class FakeMedia : OpenAiMediaBackend {
     override val modelName = "fake"
     var texts = emptyList<String>()
+    var embeddingModel: String? = null
     var image: OpenAiImageGeneration? = null
     var failure: Throwable? = null
 
-    override suspend fun embed(texts: List<String>): List<FloatArray> {
+    override suspend fun embed(texts: List<String>): List<FloatArray> = embed(texts, modelName)
+
+    override suspend fun embed(
+        texts: List<String>,
+        inferModelName: String,
+    ): List<FloatArray> {
+        embeddingModel = inferModelName
         failure?.let { throw it }
         this.texts = texts
         return texts.map { floatArrayOf(it.length.toFloat(), 0.5f) }
@@ -292,13 +299,16 @@ class OpenAiCompatMediaTest {
                     .writeText("""parameters { key: "task" string_value: "embed" }""")
                 val result = service.embeddings(OpenAiEmbeddingsRequest(input = Json.parseToJsonElement("""["hello",42,{"text":"x"}]""")))
                 assertEquals("vectors", result.model)
+                assertEquals("vectors", media.embeddingModel)
                 assertEquals(listOf("hello", "42", """{"text":"x"}"""), media.texts)
                 assertEquals(listOf(0, 1, 2), result.data.map { it.index })
                 assertEquals(listOf(5f, 0.5f), result.data.first().embedding)
                 val usage = assertNotNull(result.usage)
                 assertEquals(usage.promptTokens, usage.totalTokens)
                 assertEquals(0, usage.completionTokens)
-                assertEquals("explicit", service.embeddings(OpenAiEmbeddingsRequest("explicit", JsonPrimitive("hi"))).model)
+                val named = service.embeddings(OpenAiEmbeddingsRequest("explicit@v2", JsonPrimitive("hi")))
+                assertEquals("explicit@v2", named.model)
+                assertEquals("explicit@v2", media.embeddingModel)
                 service.embeddings(OpenAiEmbeddingsRequest(input = Json.parseToJsonElement("""{"text":"x"}""")))
                 assertEquals(listOf("""{"text":"x"}"""), media.texts)
                 service.embeddings(OpenAiEmbeddingsRequest(input = JsonPrimitive(42)))
@@ -338,10 +348,11 @@ class OpenAiCompatMediaTest {
                 val media = FakeMedia().apply { this.failure = failure }
                 val service = OpenAiCompatService(chat, mediaBackend = { media })
                 val embed =
-                    assertFailsWith<OpenAiCompatException> { service.embeddings(OpenAiEmbeddingsRequest(input = JsonPrimitive("hi"))) }
+                    assertFailsWith<OpenAiCompatException> { service.embeddings(OpenAiEmbeddingsRequest("missing", JsonPrimitive("hi"))) }
                 assertSame(failure, embed.cause)
                 assertEquals(501, embed.status)
-                assertTrue("fake" in embed.body.message)
+                assertTrue("missing" in embed.body.message)
+                assertEquals("missing", media.embeddingModel)
                 assertTrue("broken" in embed.body.message)
                 val image = assertFailsWith<OpenAiCompatException> { service.images(OpenAiImagesRequest(prompt = "hi")) }
                 assertSame(failure, image.cause)

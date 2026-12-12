@@ -79,6 +79,26 @@ class OpenAiRoutesTest {
         }
 
     @Test
+    fun malformedMediaModelReferencesReturnBadRequest() =
+        testApplication {
+            application { module(echoRuntime()) }
+            val cases =
+                mapOf(
+                    "/v1/embeddings" to """{"model":"../bad","input":"hello"}""",
+                    "/v1/images/generations" to """{"model":"image@","prompt":"hello"}""",
+                )
+            for ((path, body) in cases) {
+                val response =
+                    client.post(path) {
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+                assertEquals(HttpStatusCode.BadRequest, response.status)
+                assertEquals("invalid_request_error", response.errorField("type"))
+            }
+        }
+
+    @Test
     fun invalidResponseInputAndPreviousIdsAreRejected() =
         testApplication {
             application { module(echoRuntime()) }

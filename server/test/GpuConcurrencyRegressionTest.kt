@@ -21,17 +21,23 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
 import org.gsio.kkt.OpenAiChatCompletionRequest
 import org.gsio.kkt.OpenAiChatCompletionResponse
 import org.gsio.kkt.OpenAiChatMessage
+import org.gsio.kkt.OpenAiEmbeddingsRequest
+import org.gsio.kkt.OpenAiEmbeddingsResponse
 import org.gsio.kkt.RuntimeSettingsRequest
+import org.gsio.kkt.runtime.KInferConfig
 import org.gsio.kkt.runtime.KInferRuntime
 import org.gsio.kkt.runtime.Meter
+import org.gsio.kkt.runtime.PreferredBackend
 import org.gsio.kkt.runtime.TritonMetalService
 import org.gsio.kkt.runtime.Usage
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -103,21 +109,66 @@ class GpuConcurrencyRegressionTest {
     }
 
     @Test
-    fun gpuResponseNamesTheModelThatGenerated() {
-        val triton = gpuModelOrSkip("gpu model labeling") ?: return
+    fun namedChatAndEmbeddingsUseTheirOwnModels() {
+        val embeddingModel = System.getenv("GPU_EMBEDDING_TEST_MODEL")
+        if (embeddingModel.isNullOrBlank()) {
+            println("SKIP mixed inference: set GPU_EMBEDDING_TEST_MODEL to a second model in the repository")
+            return
+        }
+        val chatModel = checkNotNull(System.getenv("TRITON_MODEL_NAME"))
+        val repository = checkNotNull(System.getenv("TRITON_MODEL_REPOSITORY"))
         val usage = ConcurrentLinkedQueue<Usage>()
-        withGpuApp(metalRuntime(triton, Meter { usage.add(it) })) { http ->
-            val response = http.chat("other-model", "Say hello.", SHORT_MAX_TOKENS)
-            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-            val body = response.body<OpenAiChatCompletionResponse>()
-            assertEquals(listOf(triton.modelName), usage.map { it.model }, "metered generation model")
-            assertEquals(
-                usage.single().model,
-                body.model,
-                "A successful response must name the model that generated it, not the requested `other-model`",
+        val runtime =
+            KInferRuntime.start(
+                config =
+                    KInferConfig(
+                        backend = PreferredBackend.TritonMetal,
+                        modelName = chatModel,
+                        modelRepositoryPath = repository,
+                    ),
+                meter = Meter { usage.add(it) },
+                startMetalAsync = false,
             )
+        withGpuApp(runtime) { http ->
+            assertTrue(chatModel != embeddingModel, "Use distinct chat and embedding models")
+            val cold = http.embed(embeddingModel)
+            assertEquals(HttpStatusCode.OK, cold.status, cold.bodyAsText())
+            val server = assertNotNull(runtime.chat.metalOrNull())
+            assertEquals(embeddingModel, server.modelName)
+            val defaultReply = runtime.chat.generateFromMessages(listOf("user" to "Hello"), maxTokens = SHORT_MAX_TOKENS)
+            assertEquals("triton-metal ($chatModel)", defaultReply.mode)
+            assertEquals("triton-metal ($chatModel)", runtime.chat.reply("default", "Hello").mode)
+            coroutineScope {
+                val chat = async { http.chat(chatModel, "Say hello.", SHORT_MAX_TOKENS) }
+                val embed = async { http.embed(embeddingModel) }
+                assertEquals(HttpStatusCode.OK, chat.await().status)
+                val response = embed.await()
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                val body = response.body<OpenAiEmbeddingsResponse>()
+                assertEquals(embeddingModel, body.model)
+                assertTrue(
+                    body.data
+                        .single()
+                        .embedding
+                        .isNotEmpty(),
+                )
+            }
+            val missing = http.embed("unknown-embedding-model")
+            assertEquals(HttpStatusCode.NotImplemented, missing.status, missing.bodyAsText())
+            assertTrue("unknown-embedding-model" in missing.bodyAsText())
+            val followUp = http.chat(chatModel, "Say hello again.", SHORT_MAX_TOKENS)
+            assertEquals(HttpStatusCode.OK, followUp.status, followUp.bodyAsText())
+            assertEquals(chatModel, followUp.body<OpenAiChatCompletionResponse>().model)
+            assertEquals(List(4) { chatModel }, usage.map { it.model })
+            assertTrue(server === runtime.chat.metalOrNull())
         }
     }
+
+    private suspend fun HttpClient.embed(model: String): HttpResponse =
+        post("/v1/embeddings") {
+            contentType(ContentType.Application.Json)
+            setBody(OpenAiEmbeddingsRequest(model, JsonPrimitive("Hello")))
+        }
 
     private fun gpuModelOrSkip(name: String): TritonMetalService? {
         val triton = TritonMetalService.tryCreateFromEnvironment()

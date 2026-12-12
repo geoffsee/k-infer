@@ -102,6 +102,7 @@ internal class MetalModelLoader(
         modelName: String?,
         modelRepositoryPath: String?,
         reason: String,
+        version: String? = config.snapshot().modelVersion,
     ): String {
         val snap = config.snapshot()
         if (!wantsMetal(snap)) return unload()
@@ -114,12 +115,12 @@ internal class MetalModelLoader(
         val targetName = modelName?.takeIf { it.isNotBlank() }
         val current = tritonMetal.get()
         return when {
-            matchesCurrent(current, targetName, repo, snap.modelVersion) -> {
+            matchesCurrent(current, targetName, repo, version) -> {
                 "Using local model `${current!!.modelName}` from $repo."
             }
 
             else -> {
-                startLoad(MetalLoadRequest(repo, targetName, snap.modelVersion, reason))
+                startLoad(MetalLoadRequest(repo, targetName, version, reason))
             }
         }
     }

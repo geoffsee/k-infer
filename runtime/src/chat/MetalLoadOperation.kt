@@ -3,6 +3,8 @@ package org.gsio.kkt.runtime
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Path
 
+private const val IMAGE_WARMUP_SIZE = 64
+
 /** One generation of the serialized load pipeline; stale generations never advertise ready. */
 internal class MetalLoadOperation(
     private val loader: MetalModelLoader,
@@ -102,8 +104,11 @@ internal class MetalLoadOperation(
                         includeMetrics = false,
                     )
                 }
-                check(created.supportsEmbeddings || created.supportsChatGeneration) {
-                    "Model config declares neither EMBEDDING nor REPLY output"
+                if (created.supportsImages) {
+                    created.generateImage("warmup", width = IMAGE_WARMUP_SIZE, height = IMAGE_WARMUP_SIZE, steps = 1)
+                }
+                check(created.supportsEmbeddings || created.supportsChatGeneration || created.supportsImages) {
+                    "Model config declares no supported inference output (EMBEDDING, REPLY, or IMAGE)"
                 }
             }
             true
@@ -118,7 +123,7 @@ internal class MetalLoadOperation(
     }
 
     private fun ready(created: TritonMetalService) {
-        created.provisionedVersion = loader.loadedRemote.get()?.version ?: request.version
+        created.primaryArtifact = loader.loadedRemote.get()
         loader.tritonMetal.set(created)
         val elapsed = builder.elapsedMs()
         loader.lastModelLoadMs.set(elapsed)
