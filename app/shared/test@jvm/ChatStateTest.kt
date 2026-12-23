@@ -13,6 +13,112 @@ import kotlin.test.assertTrue
 
 class ChatStateTest {
     @Test
+    fun repliesKeepTheirOwnModelAfterSelectionChanges() =
+        runBlocking {
+            MockChat().use { mock ->
+                val state = ChatState(mock.client, this)
+                val tokens = mock.chatStream
+                mock.health = mock.health.copy(selectedModel = "next")
+                mock.chatStream = """{"type":"status","mode":"groq","modelName":"served"}""" + tokens
+                state.draft = "first"
+                state.send()
+                state.streamJob?.join()
+                mock.chatStream = """{"type":"status","mode":"groq"}""" + tokens
+                state.draft = "second"
+                state.send()
+                state.streamJob?.join()
+                assertEquals(listOf("served", "next"), state.messages.filter { it.role == ChatRole.Assistant }.map { it.modelName })
+            }
+        }
+
+    @Test
+    fun customizedDraftWaitsForParameterSupport() =
+        runBlocking {
+            MockChat().use { mock ->
+                val state = ChatState(mock.client, this)
+                state.fields = ParameterFields(tokens = "100")
+                state.draft = "keep me"
+                state.send()
+                assertTrue(mock.requests.isEmpty())
+                mock.health = mock.health.copy(mode = "openai")
+                state.refreshHealth()
+                state.send()
+                assertEquals("keep me", state.draft)
+                assertTrue(state.messages.isEmpty())
+                assertFalse(state.validParameters)
+                assertTrue(mock.requests.all { it.url.encodedPath == "/health" })
+                mock.health = mock.health.copy(supportsChatParameters = true)
+                state.refreshHealth()
+                state.send()
+                state.streamJob?.join()
+                assertEquals("Hello", state.messages.last().text)
+            }
+        }
+
+    @Test
+    fun emptyReplyPlaceholderStaysOutOfCompletionHistory() =
+        runBlocking {
+            MockChat().use { mock ->
+                val state = ChatState(mock.client, this)
+                mock.health = mock.health.copy(mode = "triton-metal (gx)")
+                mock.chatStream = """{"type":"done"}"""
+                state.draft = "first"
+                state.send()
+                state.streamJob?.join()
+                assertEquals("(empty reply)", state.messages.last().text)
+                state.fields = ParameterFields(tokens = "100")
+                state.draft = "second"
+                state.send()
+                state.streamJob?.join()
+                val sent = mock.requests.single { it.url.encodedPath == "/v1/chat/completions" }
+                val request =
+                    kotlinx.serialization.json.Json.decodeFromString<OpenAiChatCompletionRequest>(
+                        (sent.body as io.ktor.http.content.TextContent).text,
+                    )
+                assertEquals(listOf("first", "", "second"), request.messages.map { it.content })
+            }
+        }
+
+    @Test
+    fun olderLocalServersUseCompletionsAndKeepHistoryUntilNewChat() =
+        runBlocking {
+            MockChat().use { mock ->
+                mock.health = mock.health.copy(mode = "triton-metal (gx)")
+                val state = ChatState(mock.client, this)
+                state.refreshHealth()
+                state.draft = "first"
+                state.send()
+                state.streamJob?.join()
+                state.fields = ParameterFields("512", "0.5", "Be brief", false)
+                state.draft = "second"
+                state.send()
+                state.streamJob?.join()
+                assertEquals("Custom", state.messages.last().text)
+                assertEquals("gx", state.messages.last().modelName)
+                val sent = mock.requests.single { it.url.encodedPath == "/v1/chat/completions" }
+                val request =
+                    kotlinx.serialization.json.Json.decodeFromString<OpenAiChatCompletionRequest>(
+                        (sent.body as io.ktor.http.content.TextContent).text,
+                    )
+                assertEquals(listOf("Be brief", "first", "Hello", "second"), request.messages.map { it.content })
+                assertEquals(512, request.maxTokens)
+                assertEquals(0.5, request.temperature)
+                assertEquals(false, request.chatTemplateKwargs?.enableThinking)
+                state.fields = ParameterFields()
+                state.draft = "third"
+                state.send()
+                state.streamJob?.join()
+                assertEquals(2, mock.requests.count { it.url.encodedPath == "/v1/chat/completions" })
+                state.newChat()
+                coroutineContext[Job]!!.children.toList().forEach { it.join() }
+                state.draft = "fresh"
+                state.send()
+                state.streamJob?.join()
+                assertEquals(2, mock.requests.count { it.url.encodedPath == "/chat/stream" })
+            }
+        }
+
+    @Test
     fun healthAndLoadTransitions() =
         runBlocking {
             MockChat().use { mock ->
@@ -120,6 +226,48 @@ class ChatStateTest {
         }
 
     @Test
+    fun settingsSendTokenToOnlyOneProvider() =
+        runBlocking {
+            MockChat().use { mock ->
+                val state = SettingsState(mock.client, null)
+
+                suspend fun save(token: String): RuntimeSettingsRequest {
+                    state.apiToken = token
+                    state.save {}
+                    val body = mock.requests.last().body as io.ktor.http.content.TextContent
+                    return kotlinx.serialization.json.Json
+                        .decodeFromString<RuntimeSettingsRequest>(body.text)
+                }
+                state.apiToken = "unknown"
+                state.save { error("Ambiguous token") }
+                assertTrue(mock.requests.isEmpty())
+                val auto = RuntimeSettingsRequest(preferredBackend = "auto")
+                assertEquals(auto, save(" "))
+                assertEquals(auto.copy(openAiApiKey = "sk-test"), save(" sk-test "))
+                assertEquals(auto.copy(groqApiKey = "gsk_test"), save("gsk_test"))
+                state.backend = "groq"
+                assertEquals(auto.copy(preferredBackend = "groq", groqApiKey = "custom"), save("custom"))
+            }
+        }
+
+    @Test
+    fun changingServersOnlyChecksHealthAndKeepsPreviousConnectionOnFailure() =
+        runBlocking {
+            MockChat().use { mock ->
+                val state = SettingsState(mock.client, mock.health)
+                state.apiToken = "sk-test"
+                state.baseUrl = "https://other/"
+                mock.failingPaths = setOf("/health")
+                state.save { error("Unreachable server") }
+                assertEquals("http://mock", mock.client.baseUrl)
+                mock.failingPaths = emptySet()
+                state.save {}
+                assertEquals("https://other", mock.client.baseUrl)
+                assertEquals(listOf("https://other/health", "https://other/health"), mock.requests.map { it.url.toString() })
+            }
+        }
+
+    @Test
     fun settingsPreserveOptionalValuesAndRecoverFromFailure() =
         runBlocking {
             MockChat().use { mock ->
@@ -133,15 +281,17 @@ class ChatStateTest {
                             selectedModel = "tiny",
                         ),
                     )
-                state.openAiKey = "test-openai"
-                state.groqKey = "test-groq"
                 state.baseUrl = " http://mock/ "
                 var saved = false
                 state.save { saved = true }
                 assertTrue(saved)
                 assertEquals("http://mock", mock.client.baseUrl)
-                assertEquals("tiny", state.modelName)
-                assertEquals("/models", state.modelRepo)
+                val body = mock.requests.single().body as io.ktor.http.content.TextContent
+                assertEquals(
+                    RuntimeSettingsRequest(preferredBackend = "echo"),
+                    kotlinx.serialization.json.Json
+                        .decodeFromString<RuntimeSettingsRequest>(body.text),
+                )
                 val empty = SettingsState(mock.client, null)
                 assertEquals("auto", empty.backend)
                 mock.failingPaths = setOf("/settings")

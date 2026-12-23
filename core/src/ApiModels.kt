@@ -6,7 +6,23 @@ import kotlinx.serialization.Serializable
 data class ChatRequest(
     val sessionId: String,
     val message: String,
+    val parameters: ChatParameters? = null,
 )
+
+@Serializable
+data class ChatParameters(
+    val maxTokens: Int? = null,
+    val temperature: Double? = null,
+    val systemPrompt: String? = null,
+    val enableThinking: Boolean = true,
+) {
+    fun validationError(): String? =
+        when {
+            maxTokens != null && maxTokens <= 0 -> "Max output tokens must be positive."
+            temperature != null && temperature !in 0.0..2.0 -> "Temperature must be between 0 and 2."
+            else -> null
+        }
+}
 
 @Serializable
 data class ChatResponse(
@@ -35,6 +51,7 @@ data class StreamEvent(
     val message: String? = null,
     val hint: String? = null,
     val mode: String? = null,
+    val modelName: String? = null,
 )
 
 @Serializable
@@ -88,6 +105,7 @@ data class ServerHealthResponse(
     val setupHints: List<String> = emptyList(),
     val modelLoad: ModelLoadProgress? = null,
     val lastModelLoadMs: Long? = null,
+    val supportsChatParameters: Boolean = false,
 )
 
 @Serializable

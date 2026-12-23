@@ -3,6 +3,7 @@ package org.gsio.kkt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -11,6 +12,11 @@ internal class ChatState(
     private val chatClient: ChatClient,
     private val scope: CoroutineScope,
 ) {
+    private val history = ChatHistory()
+    var fields by mutableStateOf(ParameterFields())
+    val supportsParameters get() = health?.let { it.supportsChatParameters || it.mode.startsWith("triton") } == true
+    val validParameters get() = fields.valid && (fields.parameters == null || supportsParameters)
+
     var messages by mutableStateOf(listOf<ChatMessage>())
     var draft by mutableStateOf("")
     var sending by mutableStateOf(false)
@@ -39,6 +45,8 @@ internal class ChatState(
             if (load?.state == "loading" && !wasLoading) {
                 loadStreamEpoch += 1
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             val (msg, hint) = ConnectionHints.forThrowable(error, chatClient.baseUrl)
             health = null
@@ -53,6 +61,8 @@ internal class ChatState(
             runCatching { chatClient.clearSession(sessionId) }
             sessionId = newSessionId()
             messages = emptyList()
+            history.reset()
+            fields = ParameterFields()
             sending = false
             refreshHealth()
         }
@@ -77,18 +87,23 @@ internal class ChatState(
 
     fun send() {
         val text = draft.trim()
-        if (text.isEmpty() || sending) return
+        if (text.isEmpty() || sending || !validParameters) return
         draft = ""
-        messages = messages + ChatMessage(ChatRole.User, text) +
-            ChatMessage(ChatRole.Assistant, "", streaming = true)
+        val options = fields.parameters
+        val completion = history.completion(chatClient.baseUrl, health, options, text)
+        val events = if (completion == null) chatClient.stream(sessionId, text, options) else chatClient.complete(completion)
+        val reply = StreamingReply(health?.modelName ?: health?.selectedModel)
+        messages = messages + ChatMessage(ChatRole.User, text) + reply.message
         sending = true
         streamJob?.cancel()
         streamJob =
             scope.launch {
-                val reply = StreamingReply()
                 try {
-                    chatClient.stream(sessionId, text).collect { event ->
+                    var failed = false
+                    events.collect { event ->
+                        if (event.type == "error") failed = true
                         accept(event, reply)
+                        if (!failed && event.type == "done") history.record(text, reply.assembled)
                     }
                 } finally {
                     sending = false
@@ -104,10 +119,9 @@ internal class ChatState(
     ) {
         if (event.type == "status") {
             statusNote = "Backend: ${event.mode ?: health?.mode ?: "…"}"
-            return
         }
         if (event.type == "metrics") lastMetrics = event.metrics
-        reply.accept(event, lastMetrics)?.let { messages = messages.dropLast(1) + it }
+        reply.accept(event, reply.message.metrics ?: event.metrics)?.let { messages = messages.dropLast(1) + it }
     }
 
     suspend fun watchModelLoad() {

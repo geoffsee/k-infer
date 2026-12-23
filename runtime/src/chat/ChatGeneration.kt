@@ -5,6 +5,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import org.gsio.kkt.ChatParameters
 import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ConnectionHints
 import org.gsio.kkt.StreamEvent
@@ -66,6 +67,7 @@ internal class ChatGeneration(
         sessionId: String,
         message: String,
         defaultLocalModel: () -> String? = { null },
+        parameters: ChatParameters? = null,
         generateLocal: suspend (String, ChatInput) -> ChatResponse = { _, _ -> error("No local inference route") },
     ): Flow<StreamEvent> =
         flow {
@@ -80,12 +82,19 @@ internal class ChatGeneration(
             val localModel = defaultLocalModel()
             val backend = ChatBackend.resolve(snap, metalAvailable = localModel != null)
             val model = backend.modelId(localModel ?: snap.modelName)
-            emit(StreamEvent(type = "status", mode = backend.label(model)))
+            emit(StreamEvent(type = "status", mode = backend.label(model), modelName = model))
             val history = sessions.history(sessionId)
             val started = System.nanoTime()
             try {
-                val input = ChatInput(SYSTEM_PROMPT, synchronized(history) { history.toList() }, trimmed, temperature = 0.0f)
-                val response = if (localModel == null) generate(backend, snap, input) else generateLocal(localModel, input)
+                val input =
+                    ChatInput(
+                        system = parameters?.systemPrompt?.takeIf { it.isNotBlank() } ?: SYSTEM_PROMPT,
+                        history = synchronized(history) { history.toList() },
+                        user = trimmed,
+                        maxTokens = parameters?.maxTokens ?: 96,
+                        temperature = parameters?.temperature?.toFloat() ?: 0.0f,
+                    )
+                val response = if (localModel == null) generate(backend, snap, input, parameters) else generateLocal(localModel, input)
                 if (backend != ChatBackend.Echo) currentCoroutineContext().ensureActive()
                 response.metrics?.let { config.lastMetrics = it }
                 emitChunks(response.reply)
@@ -110,6 +119,7 @@ internal class ChatGeneration(
         backend: ChatBackend,
         snap: RuntimeConfig.State,
         input: ChatInput,
+        parameters: ChatParameters? = null,
     ): ChatResponse {
         val mode = backend.label(snap.modelName)
         return when (backend) {
@@ -118,7 +128,7 @@ internal class ChatGeneration(
             }
 
             ChatBackend.OpenAI, ChatBackend.Groq -> {
-                ChatResponse(reply = cloudReply(backend, snap, input), mode = mode)
+                ChatResponse(reply = cloudReply(backend, snap, input, parameters), mode = mode)
             }
 
             ChatBackend.Echo -> {
@@ -148,6 +158,7 @@ internal class ChatGeneration(
         backend: ChatBackend,
         snap: RuntimeConfig.State,
         input: ChatInput,
+        parameters: ChatParameters?,
     ): String =
         cloud.complete(
             baseUrl = if (backend == ChatBackend.OpenAI) "https://api.openai.com/v1" else "https://api.groq.com/openai/v1",
@@ -156,6 +167,8 @@ internal class ChatGeneration(
             systemPrompt = input.system,
             history = input.history,
             userMessage = input.user,
+            temperature = parameters?.temperature ?: 0.2,
+            maxTokens = parameters?.maxTokens,
         )
 
     private fun record(

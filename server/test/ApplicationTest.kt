@@ -15,6 +15,7 @@ import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import org.gsio.kkt.CancelLoadResponse
+import org.gsio.kkt.ChatParameters
 import org.gsio.kkt.ChatRequest
 import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ModelLoadProgress
@@ -62,6 +63,24 @@ class ApplicationTest {
             val body = response.body<ChatResponse>()
             assertEquals("(echo) You said: hello", body.reply)
             assertEquals("echo", body.mode)
+        }
+
+    @Test
+    fun invalidGenerationOptionsAreRejectedBeforeStreaming() =
+        testApplication {
+            application { module(echoRuntime()) }
+            val http = chatClient()
+            assertTrue(http.get("/health").body<ServerHealthResponse>().supportsChatParameters)
+            for (path in listOf("/chat", "/chat/stream")) {
+                for (options in listOf(ChatParameters(maxTokens = 0), ChatParameters(temperature = 2.1))) {
+                    val response =
+                        http.post(path) {
+                            contentType(ContentType.Application.Json)
+                            setBody(ChatRequest("s", "hello", options))
+                        }
+                    assertEquals(HttpStatusCode.BadRequest, response.status)
+                }
+            }
         }
 
     @Test

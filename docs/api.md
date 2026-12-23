@@ -89,6 +89,23 @@ The Metal path is an experimental procedural implementation, not validated full 
 | DELETE | `/sessions/{id}` | Clear in-memory session history |
 | POST | `/sessions/{id}/stop` | Request generation stop for a session |
 
+When `/health` reports `supportsChatParameters: true`, both chat routes accept an optional `parameters` object. For example, send the following JSON to `/chat/stream`.
+
+```json
+{
+  "sessionId": "demo",
+  "message": "Tell me about Saturn.",
+  "parameters": {
+    "maxTokens": 512,
+    "temperature": 0.4,
+    "systemPrompt": "Explain in plain language.",
+    "enableThinking": false
+  }
+}
+```
+
+Each field is optional. The token limit must be a positive integer and temperature must be between 0 and 2. Thinking applies to supported local model templates. These options affect only this request.
+
 The app chat routes retain at most 12 history entries per session. Chat Completions are stateless; callers provide history. JSON-line streams use `application/json` in the current server.
 
 `/v1` errors generally use `{"error":{"message":"...","type":"invalid_request_error"}}`, with optional `param`/`code`. Request failures commonly return 400; model/response lookups return 404; unavailable embedding/image operations return 501. Errors after streaming headers are sent need not behave like ordinary JSON errors.

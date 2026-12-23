@@ -9,35 +9,55 @@ internal class SettingsState(
     health: ServerHealthResponse?,
 ) {
     var baseUrl by mutableStateOf(chatClient.baseUrl)
-    var openAiKey by mutableStateOf("")
-    var groqKey by mutableStateOf("")
+    var apiToken by mutableStateOf("")
     var backend by mutableStateOf(health?.preferredBackend ?: "auto")
-    var modelRepo by mutableStateOf(health?.modelRepositoryPath.orEmpty())
-    var modelName by mutableStateOf(health?.selectedModel.orEmpty())
+    val switchingServer get() = baseUrl.trim().trimEnd('/') != chatClient.baseUrl.trimEnd('/')
+    val acceptsToken get() = backend in listOf("auto", "openai", "groq")
     var busy by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
 
     // Settings failures may originate in transport or decoding.
     @Suppress("TooGenericExceptionCaught")
     suspend fun save(onSaved: () -> Unit) {
+        val url = baseUrl.trim().trimEnd('/')
+        val connect = switchingServer
         busy = true
         error = null
         try {
-            chatClient.updateBaseUrl(baseUrl)
-            chatClient.applySettings(
-                RuntimeSettingsRequest(
-                    openAiApiKey = openAiKey.takeIf { it.isNotBlank() },
-                    groqApiKey = groqKey.takeIf { it.isNotBlank() },
-                    preferredBackend = backend,
-                    modelRepositoryPath = modelRepo.takeIf { it.isNotBlank() },
-                    modelName = modelName.takeIf { it.isNotBlank() },
-                ),
-            )
+            if (connect) {
+                // Check the destination before switching. Never copy settings between servers.
+                chatClient.health(url)
+                chatClient.updateBaseUrl(url)
+            } else {
+                val request = settingsRequest() ?: return
+                chatClient.applySettings(request)
+            }
             onSaved()
         } catch (e: Exception) {
-            val (msg, hint) = ConnectionHints.forThrowable(e, chatClient.baseUrl)
+            val (msg, hint) = ConnectionHints.forThrowable(e, url)
             error = "$msg — $hint"
+        } finally {
             busy = false
         }
+    }
+
+    private fun settingsRequest(): RuntimeSettingsRequest? {
+        val token = apiToken.trim().takeIf { acceptsToken && it.isNotEmpty() }
+        val provider =
+            when {
+                token == null -> null
+                token.startsWith("gsk_") -> "groq"
+                token.startsWith("sk-") -> "openai"
+                else -> backend
+            }
+        if (provider == "auto" || (provider != null && backend != "auto" && provider != backend)) {
+            error = "Choose the provider that matches this token."
+            return null
+        }
+        return RuntimeSettingsRequest(
+            openAiApiKey = token.takeIf { provider == "openai" },
+            groqApiKey = token.takeIf { provider == "groq" },
+            preferredBackend = backend,
+        )
     }
 }

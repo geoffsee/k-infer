@@ -25,6 +25,27 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class DesktopUiTest {
+    @Test
+    fun desktopServerSelection() {
+        val root =
+            java.nio.file.Files
+                .createTempDirectory("desktop-server")
+        val file = root.resolve(".env.secrets")
+        try {
+            assertEquals(null, desktopServerUrl(null, root))
+            java.nio.file.Files
+                .writeString(file, "K_INFER_SERVER_URL=https://remote.example/\n")
+            assertEquals("https://remote.example", desktopServerUrl(null, root))
+            assertEquals("https://other.example", desktopServerUrl("https://other.example", root))
+            assertEquals(null, desktopServerUrl("", root))
+        } finally {
+            java.nio.file.Files
+                .deleteIfExists(file)
+            java.nio.file.Files
+                .deleteIfExists(root)
+        }
+    }
+
     private fun mockClient(): ChatClient {
         val engine =
             MockEngine { request ->

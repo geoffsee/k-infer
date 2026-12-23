@@ -34,6 +34,10 @@ internal class MockChat : AutoCloseable {
                         """{"data":[{"id":"published@v1","capability":"unknown"},{"id":"raw","capability":"snapshot"}]}"""
                     }
 
+                    "/v1/chat/completions" -> {
+                        """{"id":"r","created":1,"model":"gx","choices":[{"message":{"role":"assistant","content":"Custom"}}]}"""
+                    }
+
                     "/chat/stream" -> {
                         chatStream
                     }

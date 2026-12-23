@@ -2,7 +2,10 @@ package org.gsio.kkt
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -12,8 +15,10 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.readLine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
@@ -22,6 +27,7 @@ class ChatClient(
     baseUrl: String = "http://localhost:8080",
     private val http: HttpClient =
         HttpClient {
+            install(HttpTimeout)
             install(ContentNegotiation) {
                 json(
                     Json {
@@ -45,7 +51,7 @@ class ChatClient(
         baseUrl = url.trim().trimEnd('/')
     }
 
-    suspend fun health(): ServerHealthResponse = http.get("$baseUrl/health").body()
+    suspend fun health(url: String = baseUrl): ServerHealthResponse = http.get("$url/health").body()
 
     suspend fun models(): OpenAiModelList = http.get("$baseUrl/v1/models").body()
 
@@ -91,11 +97,12 @@ class ChatClient(
     suspend fun send(
         sessionId: String,
         message: String,
+        parameters: ChatParameters? = null,
     ): ChatResponse {
         val response =
             http.post("$baseUrl/chat") {
                 contentType(ContentType.Application.Json)
-                setBody(ChatRequest(sessionId, message))
+                setBody(ChatRequest(sessionId, message, parameters))
             }
         return response.body()
     }
@@ -105,13 +112,15 @@ class ChatClient(
     fun stream(
         sessionId: String,
         message: String,
-    ): Flow<StreamEvent> =
-        flow {
+        parameters: ChatParameters? = null,
+    ): Flow<StreamEvent> {
+        val url = baseUrl
+        return flow {
             try {
                 http
-                    .preparePost("$baseUrl/chat/stream") {
+                    .preparePost("$url/chat/stream") {
                         contentType(ContentType.Application.Json)
-                        setBody(ChatRequest(sessionId, message))
+                        setBody(ChatRequest(sessionId, message, parameters))
                     }.execute { response ->
                         val channel = response.bodyAsChannel()
                         while (!channel.isClosedForRead) {
@@ -119,9 +128,50 @@ class ChatClient(
                             if (line.isNotBlank()) emit(json.decodeFromString(StreamEvent.serializer(), line))
                         }
                     }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
-                val (messageText, hint) = ConnectionHints.forThrowable(error, baseUrl)
+                val (messageText, hint) = ConnectionHints.forThrowable(error, url)
                 emit(StreamEvent(type = "error", message = messageText, hint = hint))
             }
         }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    internal fun complete(request: OpenAiChatCompletionRequest): Flow<StreamEvent> {
+        val url = baseUrl
+        return flow {
+            val result =
+                try {
+                    val response =
+                        http.post("$url/v1/chat/completions") {
+                            // The server sends no headers until generation finishes.
+                            timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
+                            contentType(ContentType.Application.Json)
+                            setBody(request)
+                        }
+                    if (!response.status.isSuccess()) error(response.body<OpenAiErrorResponse>().error.message)
+                    response.body<OpenAiChatCompletionResponse>()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    val (message, hint) = ConnectionHints.forThrowable(error, url)
+                    emit(StreamEvent("error", message = message, hint = hint))
+                    return@flow
+                }
+            emit(StreamEvent("status", modelName = result.model))
+            emit(
+                StreamEvent(
+                    "token",
+                    text =
+                        result.choices
+                            .firstOrNull()
+                            ?.message
+                            ?.content
+                            .orEmpty(),
+                ),
+            )
+            emit(StreamEvent("done"))
+        }
+    }
 }
