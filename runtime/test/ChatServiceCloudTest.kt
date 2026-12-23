@@ -15,6 +15,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.gsio.kkt.ChatParameters
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -56,12 +57,17 @@ class ChatServiceCloudTest {
                         },
                     )
                     chat.reply("session", "first")
-                    val events = chat.streamReply("session", "second").toList()
+                    val params = ChatParameters(maxTokens = 512, temperature = 0.7, systemPrompt = "custom prompt")
+                    val events = chat.streamReply("session", "second", params).toList()
+                    val sent = Json.parseToJsonElement(bodies.last()).jsonObject
+                    assertEquals("512", sent["max_tokens"]!!.jsonPrimitive.content)
+                    assertEquals("0.7", sent["temperature"]!!.jsonPrimitive.content)
+                    assertEquals(expectedModel, events.first().modelName)
                     assertEquals("done", events.last().type)
                     assertEquals("answer", events.filter { it.type == "token" }.joinToString("") { it.text.orEmpty() })
                     val last = Json.parseToJsonElement(bodies.last()).jsonObject["messages"]!!.jsonArray
                     assertEquals(
-                        listOf(SYSTEM_PROMPT, "first", "answer", "second"),
+                        listOf("custom prompt", "first", "answer", "second"),
                         last.map { it.jsonObject["content"]!!.jsonPrimitive.content },
                     )
                     assertEquals(3, usage.size)

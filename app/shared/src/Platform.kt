@@ -5,3 +5,7 @@ interface Platform {
 }
 
 expect fun getPlatform(): Platform
+
+internal expect fun readThemeName(): String?
+
+internal expect fun saveThemeName(name: String)

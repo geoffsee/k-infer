@@ -52,43 +52,60 @@ internal fun newSessionId(): String {
 
 internal fun formatRate(value: Double): String = (round(value * RATE_PRECISION) / RATE_PRECISION).toString()
 
-internal class StreamingReply {
+internal class StreamingReply(
+    modelName: String? = null,
+) {
+    var message = ChatMessage(ChatRole.Assistant, "", streaming = true, modelName = modelName?.takeIf { it.isNotBlank() })
+        private set
+
     private var assembled = ""
     private var hint: String? = null
 
     fun accept(
         event: StreamEvent,
         metrics: GenerationMetrics?,
-    ): ChatMessage? =
-        when (event.type) {
-            "token" -> {
-                assembled += event.text.orEmpty()
-                ChatMessage(ChatRole.Assistant, assembled, streaming = true)
-            }
+    ): ChatMessage? {
+        message =
+            when (event.type) {
+                "status" -> {
+                    // Older servers embed the local model reference in the backend label.
+                    val name =
+                        event.modelName?.takeIf { it.isNotBlank() }
+                            ?: event.mode?.removeSurrounding("triton-metal (", ")")?.takeIf { it.isNotBlank() }
+                            ?: message.modelName
+                    message.copy(modelName = name)
+                }
 
-            "metrics" -> {
-                ChatMessage(ChatRole.Assistant, assembled, streaming = true, metrics = event.metrics)
-            }
+                "token" -> {
+                    assembled += event.text.orEmpty()
+                    message.copy(text = assembled, streaming = true)
+                }
 
-            "error" -> {
-                assembled = event.message ?: assembled.ifBlank { "Request failed" }
-                hint = event.hint
-                ChatMessage(ChatRole.Assistant, assembled, errorHint = hint)
-            }
+                "metrics" -> {
+                    message.copy(text = assembled, streaming = true, metrics = event.metrics)
+                }
 
-            "done" -> {
-                ChatMessage(
-                    ChatRole.Assistant,
-                    assembled.ifBlank { "(empty reply)" },
-                    metrics = metrics,
-                    errorHint = hint,
-                )
-            }
+                "error" -> {
+                    assembled = event.message ?: assembled.ifBlank { "Request failed" }
+                    hint = event.hint
+                    message.copy(text = assembled, streaming = false, errorHint = hint)
+                }
 
-            else -> {
-                null
+                "done" -> {
+                    message.copy(
+                        text = assembled.ifBlank { "(empty reply)" },
+                        streaming = false,
+                        metrics = metrics,
+                        errorHint = hint,
+                    )
+                }
+
+                else -> {
+                    return null
+                }
             }
-        }
+        return message
+    }
 }
 
 private const val SESSION_SUFFIX_LENGTH = 8

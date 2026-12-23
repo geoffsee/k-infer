@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.gsio.kkt.ChatParameters
 import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ConnectionHints
 import org.gsio.kkt.GenerationMetrics
@@ -59,6 +60,7 @@ class ChatService private constructor(
                         .map { it.ref }
             ).distinct()
         return ServerHealthResponse(
+            supportsChatParameters = true,
             mode = backendMode(),
             tritonApiVersion = status?.apiVersion,
             serverReady = status?.serverReady ?: true,
@@ -123,11 +125,12 @@ class ChatService private constructor(
     suspend fun reply(
         sessionId: String,
         message: String,
+        parameters: ChatParameters? = null,
     ): ChatResponse {
         var text = ""
         var metrics: GenerationMetrics? = null
         var mode = backendMode()
-        streamReply(sessionId, message).collect { event ->
+        streamReply(sessionId, message, parameters).collect { event ->
             when (event.type) {
                 "token" -> text += event.text.orEmpty()
                 "metrics" -> metrics = event.metrics
@@ -227,9 +230,10 @@ class ChatService private constructor(
     fun streamReply(
         sessionId: String,
         message: String,
+        parameters: ChatParameters? = null,
     ): Flow<StreamEvent> =
-        components.generation.streamReply(sessionId, message, ::defaultLocalChatModel) { ref, input ->
-            withLocalChat(ref) { selected -> components.generation.metalReply(input, selected) }
+        components.generation.streamReply(sessionId, message, ::defaultLocalChatModel, parameters) { ref, input ->
+            withLocalChat(ref) { selected -> components.generation.metalReply(input, selected, parameters?.enableThinking ?: true) }
         }
 
     fun metalOrNull(): TritonMetalService? = loader.tritonMetal.get()

@@ -1,25 +1,136 @@
 package org.gsio.kkt
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class AppUiTest {
+    @Test
+    fun compactWindowKeepsHeaderReadableAndModelPickerUsable() =
+        runComposeUiTest {
+            MockChat().use { mock ->
+                val model = "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4"
+                mock.health = mock.health.copy(mode = "triton-metal ($model)", selectedModel = model)
+                setContent { Box(Modifier.width(323.dp)) { App(mock.client) } }
+                waitUntil { onAllNodesWithText("Model: $model").fetchSemanticsNodes().isNotEmpty() }
+                assertTrue(
+                    onNodeWithText("k-infer")
+                        .assertIsDisplayed()
+                        .assertWidthIsAtLeast(48.dp)
+                        .getUnclippedBoundsInRoot()
+                        .let { it.bottom - it.top } <= 36.dp,
+                )
+                val actionsTop = onNodeWithText("Parameters").getUnclippedBoundsInRoot().top
+                for (label in listOf("Parameters", "Theme", "Settings", "New chat")) {
+                    val bounds = onNodeWithText(label).getUnclippedBoundsInRoot()
+                    assertEquals(actionsTop, bounds.top)
+                    assertTrue(bounds.right <= 323.dp, "$label extends beyond the compact toolbar")
+                    assertTrue(
+                        onNodeWithText(label)
+                            .assertIsDisplayed()
+                            .assertWidthIsAtLeast(55.dp)
+                            .getUnclippedBoundsInRoot()
+                            .let { it.bottom - it.top } <= 52.dp,
+                    )
+                }
+                onNodeWithText("Model: $model").assertIsDisplayed().assertWidthIsAtLeast(220.dp).performClick()
+                waitUntil { onAllNodesWithText("published@v1").fetchSemanticsNodes().isNotEmpty() }
+            }
+        }
+
+    @Test
+    fun requestPanelValidatesAndKeepsValuesWhenClosed() =
+        runComposeUiTest {
+            MockChat().use { mock ->
+                mock.health = mock.health.copy(mode = "triton-metal (gx)", supportsChatParameters = true)
+                setContent { App(mock.client) }
+                if (onAllNodesWithText("Request parameters").fetchSemanticsNodes().isEmpty()) {
+                    onNodeWithText("Parameters").performClick()
+                }
+                onNodeWithTag("chat-composer").performTextInput("Hi")
+                onNodeWithText("Max output tokens").performTextReplacement("0")
+                onNodeWithText("Send").assertIsNotEnabled()
+                onNodeWithText("Max output tokens").performTextReplacement("512")
+                onNodeWithText("Temperature (0–2)").performTextReplacement("0.7")
+                onNodeWithText("Close").performClick()
+                onNodeWithText("Send").assertIsEnabled().performClick()
+                waitUntil(timeoutMillis = 10_000) { onAllNodesWithText("Hello").fetchSemanticsNodes().isNotEmpty() }
+                val sent = mock.requests.single { it.url.encodedPath == "/chat/stream" }
+                val body = (sent.body as io.ktor.http.content.TextContent).text
+                assertTrue(body.contains("\"maxTokens\":512"))
+                assertTrue(body.contains("\"temperature\":0.7"))
+                onNodeWithText("Parameters •").performClick()
+                onNodeWithText("512").assertIsDisplayed()
+                onNodeWithText("Reset to defaults").performClick()
+                onNodeWithText("Parameters").assertIsDisplayed()
+                assertTrue(mock.requests.none { it.url.encodedPath == "/settings" })
+            }
+        }
+
+    @Test
+    fun commandEnterSendsOnce() =
+        runComposeUiTest {
+            MockChat().use { mock ->
+                mock.chatStream = """{"type":"status","mode":"triton-metal (gx-model@v1)"}""" + mock.chatStream
+                setContent { App(mock.client) }
+                val composer = onNodeWithTag("chat-composer")
+                composer.performTextInput("Hi")
+                composer.performKeyInput {
+                    keyDown(Key.MetaLeft)
+                    pressKey(Key.Enter)
+                    keyUp(Key.MetaLeft)
+                }
+                waitUntil(timeoutMillis = 10_000) { onAllNodesWithText("Hello").fetchSemanticsNodes().isNotEmpty() }
+                onNodeWithText("gx-model@v1").assertIsDisplayed()
+                assertEquals(1, mock.requests.count { it.url.encodedPath == "/chat/stream" })
+            }
+        }
+
+    @Test
+    fun switchingThemePreservesDraftAndSavesLocally() =
+        runComposeUiTest {
+            MockChat().use { mock ->
+                var saved: String? = null
+                val theme = ThemeState(null) { saved = it }
+                setContent {
+                    CompositionLocalProvider(LocalThemeState provides theme) { App(mock.client) }
+                }
+                onNodeWithTag("chat-composer").performTextInput("Unsent draft")
+                onNodeWithText("Theme").performClick()
+                onNodeWithText("Dracula").performClick()
+                waitForIdle()
+                onNodeWithText("Unsent draft").assertIsDisplayed()
+                assertEquals("Dracula", saved)
+                assertEquals(theme.palette, ThemeState(saved).palette)
+                assertTrue(mock.requests.none { it.url.encodedPath == "/settings" })
+            }
+        }
+
     @Test
     fun chatRendersSendsSelectsModelsAndOpensSettings() =
         runComposeUiTest {
@@ -38,7 +149,7 @@ class AppUiTest {
                 onNodeWithText("Mode: echo").assertIsDisplayed()
                 onNodeWithText("keys: openai groq").assertIsDisplayed()
                 onNodeWithText("Send").assertIsNotEnabled()
-                onNode(hasSetTextAction()).performTextInput("Hi")
+                onNodeWithTag("chat-composer").performTextInput("Hi")
                 onNodeWithText("Send").assertIsEnabled().performClick()
                 waitUntil(timeoutMillis = 10_000) { onAllNodesWithText("Hello").fetchSemanticsNodes().isNotEmpty() }
                 onNodeWithText("Hello").assertIsDisplayed()
@@ -54,11 +165,12 @@ class AppUiTest {
                 onNodeWithText("Settings").performClick()
                 onNodeWithText("Server URL").assertIsDisplayed()
                 onNodeWithText("Server URL").performTextReplacement("http://mock/")
-                onNodeWithText("Model repository path").performTextReplacement("/models")
-                onNodeWithText("Model name (subdir under repository)").performTextReplacement("other")
-                onNodeWithText("Backend (auto|triton-metal|openai|groq|echo)").performTextReplacement("echo")
-                onNodeWithText("OpenAI API key").performTextReplacement("test-openai")
-                onNodeWithText("Groq API key").performTextReplacement("test-groq")
+                onNodeWithText("Automatic").performClick()
+                onNodeWithText("Server model (Triton)").performClick()
+                assertTrue(onAllNodesWithText("API Token").fetchSemanticsNodes().isEmpty())
+                onNodeWithText("Server model (Triton)").performClick()
+                onNodeWithText("Groq").performClick()
+                onNodeWithText("API Token").performTextReplacement("gsk_test")
                 onNodeWithText("Save").performClick()
                 waitForIdle()
                 onNodeWithText("Settings").performClick()

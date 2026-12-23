@@ -11,6 +11,8 @@ internal class ChatState(
     private val chatClient: ChatClient,
     private val scope: CoroutineScope,
 ) {
+    private val history = ChatHistory()
+    var fields by mutableStateOf(ParameterFields())
     var messages by mutableStateOf(listOf<ChatMessage>())
     var draft by mutableStateOf("")
     var sending by mutableStateOf(false)
@@ -53,6 +55,8 @@ internal class ChatState(
             runCatching { chatClient.clearSession(sessionId) }
             sessionId = newSessionId()
             messages = emptyList()
+            history.reset()
+            fields = ParameterFields()
             sending = false
             refreshHealth()
         }
@@ -77,18 +81,23 @@ internal class ChatState(
 
     fun send() {
         val text = draft.trim()
-        if (text.isEmpty() || sending) return
+        if (text.isEmpty() || sending || !fields.valid) return
         draft = ""
-        messages = messages + ChatMessage(ChatRole.User, text) +
-            ChatMessage(ChatRole.Assistant, "", streaming = true)
+        val options = fields.parameters
+        val completion = history.completion(chatClient.baseUrl, health, options, text)
+        val events = if (completion == null) chatClient.stream(sessionId, text, options) else chatClient.complete(completion)
+        val reply = StreamingReply(health?.modelName ?: health?.selectedModel)
+        messages = messages + ChatMessage(ChatRole.User, text) + reply.message
         sending = true
         streamJob?.cancel()
         streamJob =
             scope.launch {
-                val reply = StreamingReply()
                 try {
-                    chatClient.stream(sessionId, text).collect { event ->
+                    var failed = false
+                    events.collect { event ->
+                        if (event.type == "error") failed = true
                         accept(event, reply)
+                        if (!failed && event.type == "done") history.record(text, reply.message.text)
                     }
                 } finally {
                     sending = false
@@ -104,10 +113,9 @@ internal class ChatState(
     ) {
         if (event.type == "status") {
             statusNote = "Backend: ${event.mode ?: health?.mode ?: "…"}"
-            return
         }
         if (event.type == "metrics") lastMetrics = event.metrics
-        reply.accept(event, lastMetrics)?.let { messages = messages.dropLast(1) + it }
+        reply.accept(event, reply.message.metrics ?: event.metrics)?.let { messages = messages.dropLast(1) + it }
     }
 
     suspend fun watchModelLoad() {

@@ -21,14 +21,15 @@ internal fun Route.installChatRoutes(
 ) {
     post("/chat") {
         val request = call.receive<ChatRequest>()
-        if (request.message.isBlank()) {
-            call.respond(HttpStatusCode.BadRequest, ChatResponse("Message must not be blank."))
+        val error = request.parameters?.validationError() ?: "Message must not be blank.".takeIf { request.message.isBlank() }
+        if (error != null) {
+            call.respond(HttpStatusCode.BadRequest, ChatResponse(error))
             return@post
         }
         // This HTTP boundary deliberately converts any backend failure to the existing 400 response.
         @Suppress("TooGenericExceptionCaught")
         try {
-            call.respond(chat.reply(request.sessionId, request.message))
+            call.respond(chat.reply(request.sessionId, request.message, request.parameters))
         } catch (error: Exception) {
             call.respond(
                 HttpStatusCode.BadRequest,
@@ -38,10 +39,11 @@ internal fun Route.installChatRoutes(
     }
     post("/chat/stream") {
         val request = call.receive<ChatRequest>()
-        if (request.message.isBlank()) {
+        val error = request.parameters?.validationError() ?: "Message must not be blank.".takeIf { request.message.isBlank() }
+        if (error != null) {
             call.respond(
                 HttpStatusCode.BadRequest,
-                StreamEvent(type = "error", message = "Message must not be blank."),
+                StreamEvent(type = "error", message = error),
             )
             return@post
         }
@@ -49,7 +51,7 @@ internal fun Route.installChatRoutes(
             coroutineScope {
                 val job =
                     launch {
-                        chat.streamReply(request.sessionId, request.message).collect { event ->
+                        chat.streamReply(request.sessionId, request.message, request.parameters).collect { event ->
                             appendLine(json.encodeToString(StreamEvent.serializer(), event))
                             flush()
                         }

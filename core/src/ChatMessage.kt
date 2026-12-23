@@ -11,4 +11,5 @@ data class ChatMessage(
     val streaming: Boolean = false,
     val metrics: GenerationMetrics? = null,
     val errorHint: String? = null,
+    val modelName: String? = null,
 )

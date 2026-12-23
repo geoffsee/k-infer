@@ -2,6 +2,22 @@
 
 The server starts with `KInferConfig.fromEnv()`. Embedded callers can pass `KInferConfig` directly to `KInferRuntime.start()`. HTTP `/settings` changes selected runtime values in memory, not the environment or a persisted config file.
 
+## Desktop connection
+
+Set `K_INFER_SERVER_URL` to an existing server URL such as `https://inference.example.org` in the environment or the checkout’s ignored `.env.secrets` file. The desktop app connects directly and never starts a local server in this mode. Settings changes and model selection affect the connected server. The environment takes precedence. Use `K_INFER_SERVER_URL= make run` to restore local startup for one run.
+
+## Request parameters
+
+Use **Parameters** in the chat toolbar to show or hide the right sidebar. Changes apply to the next message and stay in effect until **Reset to defaults** or **New chat**. Closing the panel keeps the values. They do not change server settings.
+
+The local chat defaults are 96 output tokens and temperature 0. Set a positive token limit for longer replies, choose a temperature from 0 to 2, or enter system instructions. The thinking switch affects local models that support the thinking template.
+
+Older Triton servers accept custom options through Chat Completions. After the first customized request, the client uses that endpoint for the rest of the chat and includes up to six previous exchanges. These replies arrive as a single message without per-reply speed metrics. Start a new chat to return to the standard stream.
+
+## Client theme
+
+Open **Theme** beside **Settings** in the chat toolbar to preview color swatches and select a palette. Changes apply immediately and stay local to the desktop user or browser. Choose **Studio** to restore the default. If local preferences are unavailable, the selection lasts for the current session.
+
 ## Environment variables
 
 | Variable | Default / meaning |
@@ -47,6 +63,10 @@ Native runtime selection is `TRITON_RUNTIME_DIR`, then explicit `TRITON_HOME`, t
 The standalone native loader tries an explicit model repository, `models`, and `../models`. The normal chat service passes its configured/normalized model root. Set an absolute repository path to avoid working-directory ambiguity.
 
 ## Live settings and precedence
+
+In chat **Settings**, change the server URL and choose **Connect** to check the new server without sending the previous server’s settings. Reopen **Settings** to choose an inference provider. **Server model (Triton)** runs on the connected server. Select its model from the chat toolbar. The server manages local repositories and [S3-compatible storage](model-store.md).
+
+**API Token** supplies an OpenAI or Groq key to the connected server. Automatic recognizes `sk-` and `gsk_` prefixes. For other formats, choose the provider explicitly. Leave the field blank to preserve stored keys.
 
 ```bash
 curl -fsS http://localhost:8080/settings \

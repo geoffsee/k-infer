@@ -1,24 +1,41 @@
 package org.gsio.kkt
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -35,21 +52,19 @@ fun ModelLoadGate(
     val state = remember(chatClient) { ModelGateState(chatClient, allowContinueOnFailure) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(state.generation) { state.load() }
-    MaterialTheme {
-        if (state.phase == GatePhase.Ready) {
-            onReady()
-        } else {
-            ModelLoadGateScreen(
-                title = title,
-                progress = state.progress,
-                waitingServer = state.phase == GatePhase.WaitingServer,
-                error = state.error.takeIf { state.phase != GatePhase.LoadingModel },
-                actions =
-                    gateActions(state, allowContinueOnFailure) {
-                        scope.launch { runCatching { chatClient.cancelModelLoad() } }
-                    },
-            )
-        }
+    if (state.phase == GatePhase.Ready) {
+        onReady()
+    } else {
+        ModelLoadGateScreen(
+            title = title,
+            progress = state.progress,
+            waitingServer = state.phase == GatePhase.WaitingServer,
+            error = state.error.takeIf { state.phase != GatePhase.LoadingModel },
+            actions =
+                gateActions(state, allowContinueOnFailure) {
+                    scope.launch { runCatching { chatClient.cancelModelLoad() } }
+                },
+        )
     }
 }
 
@@ -91,92 +106,157 @@ fun ModelLoadGateScreen(
     error: String?,
     actions: GateActions = GateActions(),
 ) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(title, style = MaterialTheme.typography.headlineMedium)
-        if (error == null || waitingServer) CircularProgressIndicator()
-        GateDetails(progress, waitingServer)
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        GateButtons(actions)
-    }
-}
-
-@Composable
-private fun GateDetails(
-    progress: ModelLoadProgress?,
-    waitingServer: Boolean,
-) {
-    Column(
-        modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (progress?.state == "loading") {
-            LoadProgressBar(progress.percent)
-        } else if (waitingServer) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-        Text(
-            text = if (waitingServer && progress == null) "Connecting to chat server…" else progress?.message ?: "Loading model…",
-            style = MaterialTheme.typography.bodyMedium,
+    val (onCancel, onRetry, onContinueAnyway) = actions
+    KInferTheme {
+        val pulse = rememberInfiniteTransition(label = "boot-pulse")
+        val pulseScale by pulse.animateFloat(
+            initialValue = 0.92f,
+            targetValue = 1.08f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(1400, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+            label = "boot-pulse-scale",
         )
-        val meta = buildLoadMeta(progress)
-        if (meta.isNotBlank()) {
-            Text(meta, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(chatColors.atmosphere),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .widthIn(max = 480.dp)
+                        .fillMaxWidth()
+                        .padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(14.dp)
+                            .scale(if (error == null || waitingServer) pulseScale else 1f)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    error != null && !waitingServer -> chatColors.danger
+                                    else -> chatColors.accent
+                                },
+                            ),
+                )
+
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.displayLarge,
+                    color = chatColors.text,
+                )
+
+                Text(
+                    text =
+                        when {
+                            waitingServer && progress == null -> "Connecting to chat server…"
+                            else -> progress?.message ?: "Loading model…"
+                        },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = chatColors.secondaryText,
+                )
+
+                val pct = progress?.percent
+                if (progress?.state == "loading" && pct != null) {
+                    LinearProgressIndicator(
+                        progress = { pct.coerceIn(0, 100) / 100f },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                        color = chatColors.accent,
+                        trackColor = chatColors.border,
+                    )
+                } else if (progress?.state == "loading" || waitingServer) {
+                    LinearProgressIndicator(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                        color = chatColors.accent,
+                        trackColor = chatColors.border,
+                    )
+                }
+
+                val meta = buildLoadMeta(progress)
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = chatColors.live,
+                    )
+                }
+
+                val stages = progress?.stages.orEmpty()
+                if (stages.isNotEmpty()) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(chatColors.panel.copy(alpha = 0.85f))
+                                .border(1.dp, chatColors.border.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        stages.forEach { stage ->
+                            val marker = stageMarker(stage.state)
+                            val duration = stage.durationMs?.let { " (${it}ms)" }.orEmpty()
+                            Text(
+                                text = "$marker ${stage.label}$duration",
+                                style = MaterialTheme.typography.labelSmall,
+                                color =
+                                    when (stage.state) {
+                                        "active" -> chatColors.accent
+                                        "failed" -> chatColors.danger
+                                        "done" -> chatColors.liveMuted
+                                        else -> chatColors.subtleText
+                                    },
+                            )
+                        }
+                    }
+                }
+
+                error?.let {
+                    Text(
+                        text = it,
+                        color = chatColors.danger,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (onCancel != null) {
+                        OutlinedButton(onClick = onCancel) { Text("Cancel load") }
+                    }
+                    if (onRetry != null) {
+                        Button(
+                            onClick = onRetry,
+                            colors =
+                                ButtonDefaults.buttonColors(
+                                    containerColor = chatColors.accent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                        ) { Text("Retry") }
+                    }
+                    if (onContinueAnyway != null) {
+                        OutlinedButton(onClick = onContinueAnyway) { Text("Continue anyway") }
+                    }
+                }
+            }
         }
-        GateStages(progress?.stages.orEmpty())
-    }
-}
-
-@Composable
-private fun LoadProgressBar(percent: Int?) {
-    if (percent == null) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-    } else {
-        LinearProgressIndicator(
-            progress = { percent.coerceIn(0, PERCENT_MAX) / PERCENT_MAX.toFloat() },
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-private fun GateStages(stages: List<ModelLoadStage>) {
-    if (stages.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        stages.forEach { stage ->
-            val duration = stage.durationMs?.let { " (${it}ms)" }.orEmpty()
-            Text(
-                text = "${stageMarker(stage.state)} ${stage.label}$duration",
-                style = MaterialTheme.typography.labelSmall,
-                color =
-                    when (stage.state) {
-                        "active" -> MaterialTheme.colorScheme.primary
-                        "failed" -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-            )
-        }
-    }
-}
-
-internal fun stageMarker(state: String): String =
-    when (state) {
-        "done" -> "✓"
-        "active" -> "→"
-        "failed" -> "✗"
-        "skipped" -> "·"
-        else -> "○"
-    }
-
-@Composable
-private fun GateButtons(actions: GateActions) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        actions.onCancel?.let { OutlinedButton(onClick = it) { Text("Cancel load") } }
-        actions.onRetry?.let { Button(onClick = it) { Text("Retry") } }
-        actions.onContinueAnyway?.let { OutlinedButton(onClick = it) { Text("Continue anyway") } }
     }
 }
 
@@ -187,17 +267,37 @@ fun ModelLoadInlineProgress(
 ) {
     if (progress?.state != "loading") return
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(chatColors.panel.copy(alpha = 0.9f))
+                .border(1.dp, chatColors.border.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val pct = progress.percent
         if (pct != null) {
             LinearProgressIndicator(
-                progress = { pct.coerceIn(0, PERCENT_MAX) / PERCENT_MAX.toFloat() },
-                modifier = Modifier.fillMaxWidth(),
+                progress = { pct.coerceIn(0, 100) / 100f },
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                color = chatColors.accent,
+                trackColor = chatColors.border,
             )
         } else {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                color = chatColors.accent,
+                trackColor = chatColors.border,
+            )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -212,31 +312,29 @@ fun ModelLoadInlineProgress(
                         if (meta.isNotBlank()) append("  ·  ").append(meta)
                     },
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
+                color = chatColors.accent,
                 modifier = Modifier.weight(1f),
             )
             if (onCancel != null) {
-                TextButtonLike(onClick = onCancel, label = "Cancel")
+                OutlinedButton(onClick = onCancel) { Text("Cancel") }
             }
         }
-        progress.stages.filter { it.state == "active" || it.state == "done" }.takeLast(INLINE_STAGE_COUNT).forEach { stage ->
+        progress.stages.filter { it.state == "active" || it.state == "done" }.takeLast(4).forEach { stage ->
             val marker = if (stage.state == "done") "✓" else "→"
             Text(
                 text = "$marker ${stage.label}",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = chatColors.subtleText,
             )
         }
     }
 }
 
-@Composable
-private fun TextButtonLike(
-    onClick: () -> Unit,
-    label: String,
-) {
-    OutlinedButton(onClick = onClick) { Text(label) }
-}
-
-private const val PERCENT_MAX = 100
-private const val INLINE_STAGE_COUNT = 4
+internal fun stageMarker(state: String): String =
+    when (state) {
+        "done" -> "✓"
+        "active" -> "→"
+        "failed" -> "✗"
+        "skipped" -> "·"
+        else -> "○"
+    }

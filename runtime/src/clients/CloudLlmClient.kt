@@ -36,6 +36,8 @@ class CloudLlmClient(
         systemPrompt: String,
         history: List<Pair<String, String>>,
         userMessage: String,
+        temperature: Double = 0.2,
+        maxTokens: Int? = null,
     ): String =
         withContext(Dispatchers.IO) {
             val messages =
@@ -53,7 +55,8 @@ class CloudLlmClient(
                             ChatCompletionRequest(
                                 model = model,
                                 messages = messages,
-                                temperature = 0.2,
+                                temperature = temperature,
+                                maxTokens = maxTokens,
                                 stream = false,
                             ),
                         )
@@ -90,6 +93,7 @@ class CloudLlmClient(
         val model: String,
         val messages: List<ChatMsg>,
         val temperature: Double = 0.2,
+        @SerialName("max_tokens") val maxTokens: Int? = null,
         val stream: Boolean = false,
     )
 
