@@ -92,7 +92,7 @@ class CloudLlmClient(
     private data class ChatCompletionRequest(
         val model: String,
         val messages: List<ChatMsg>,
-        val temperature: Double = 0.2,
+        val temperature: Double,
         @SerialName("max_tokens") val maxTokens: Int? = null,
         val stream: Boolean = false,
     )

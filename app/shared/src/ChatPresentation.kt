@@ -58,7 +58,8 @@ internal class StreamingReply(
     var message = ChatMessage(ChatRole.Assistant, "", streaming = true, modelName = modelName?.takeIf { it.isNotBlank() })
         private set
 
-    private var assembled = ""
+    var assembled = ""
+        private set
     private var hint: String? = null
 
     fun accept(
@@ -71,7 +72,10 @@ internal class StreamingReply(
                     // Older servers embed the local model reference in the backend label.
                     val name =
                         event.modelName?.takeIf { it.isNotBlank() }
-                            ?: event.mode?.removeSurrounding("triton-metal (", ")")?.takeIf { it.isNotBlank() }
+                            ?: event.mode
+                                ?.takeIf { it.startsWith("triton-metal (") && it.endsWith(")") }
+                                ?.removeSurrounding("triton-metal (", ")")
+                                ?.takeIf { it.isNotBlank() }
                             ?: message.modelName
                     message.copy(modelName = name)
                 }

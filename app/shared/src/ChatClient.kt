@@ -2,7 +2,10 @@ package org.gsio.kkt
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -24,6 +27,7 @@ class ChatClient(
     baseUrl: String = "http://localhost:8080",
     private val http: HttpClient =
         HttpClient {
+            install(HttpTimeout)
             install(ContentNegotiation) {
                 json(
                     Json {
@@ -141,6 +145,8 @@ class ChatClient(
                 try {
                     val response =
                         http.post("$url/v1/chat/completions") {
+                            // The server sends no headers until generation finishes.
+                            timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
                             contentType(ContentType.Application.Json)
                             setBody(request)
                         }

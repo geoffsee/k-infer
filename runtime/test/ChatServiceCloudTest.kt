@@ -56,7 +56,14 @@ class ChatServiceCloudTest {
                             it.jsonObject["content"]!!.jsonPrimitive.content
                         },
                     )
-                    chat.reply("session", "first")
+                    chat.reply("session", "first", ChatParameters(temperature = 0.2))
+                    assertEquals(
+                        "0.2",
+                        Json
+                            .parseToJsonElement(bodies.last())
+                            .jsonObject["temperature"]!!
+                            .jsonPrimitive.content,
+                    )
                     val params = ChatParameters(maxTokens = 512, temperature = 0.7, systemPrompt = "custom prompt")
                     val events = chat.streamReply("session", "second", params).toList()
                     val sent = Json.parseToJsonElement(bodies.last()).jsonObject

@@ -23,11 +23,59 @@ class ChatStateTest {
                 state.draft = "first"
                 state.send()
                 state.streamJob?.join()
-                mock.chatStream = tokens
+                mock.chatStream = """{"type":"status","mode":"groq"}""" + tokens
                 state.draft = "second"
                 state.send()
                 state.streamJob?.join()
                 assertEquals(listOf("served", "next"), state.messages.filter { it.role == ChatRole.Assistant }.map { it.modelName })
+            }
+        }
+
+    @Test
+    fun customizedDraftWaitsForParameterSupport() =
+        runBlocking {
+            MockChat().use { mock ->
+                val state = ChatState(mock.client, this)
+                state.fields = ParameterFields(tokens = "100")
+                state.draft = "keep me"
+                state.send()
+                assertTrue(mock.requests.isEmpty())
+                mock.health = mock.health.copy(mode = "openai")
+                state.refreshHealth()
+                state.send()
+                assertEquals("keep me", state.draft)
+                assertTrue(state.messages.isEmpty())
+                assertFalse(state.validParameters)
+                assertTrue(mock.requests.all { it.url.encodedPath == "/health" })
+                mock.health = mock.health.copy(supportsChatParameters = true)
+                state.refreshHealth()
+                state.send()
+                state.streamJob?.join()
+                assertEquals("Hello", state.messages.last().text)
+            }
+        }
+
+    @Test
+    fun emptyReplyPlaceholderStaysOutOfCompletionHistory() =
+        runBlocking {
+            MockChat().use { mock ->
+                val state = ChatState(mock.client, this)
+                mock.health = mock.health.copy(mode = "triton-metal (gx)")
+                mock.chatStream = """{"type":"done"}"""
+                state.draft = "first"
+                state.send()
+                state.streamJob?.join()
+                assertEquals("(empty reply)", state.messages.last().text)
+                state.fields = ParameterFields(tokens = "100")
+                state.draft = "second"
+                state.send()
+                state.streamJob?.join()
+                val sent = mock.requests.single { it.url.encodedPath == "/v1/chat/completions" }
+                val request =
+                    kotlinx.serialization.json.Json.decodeFromString<OpenAiChatCompletionRequest>(
+                        (sent.body as io.ktor.http.content.TextContent).text,
+                    )
+                assertEquals(listOf("first", "", "second"), request.messages.map { it.content })
             }
         }
 

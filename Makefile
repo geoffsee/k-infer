@@ -42,5 +42,5 @@ package: package-desktop ## Alias for package-desktop
 package-desktop: ## Package desktop executable into build/dist/desktop
 	$(SCRIPTS)/package-desktop.sh
 
-health: ## GET /health as pretty JSON
-	@curl -sf $(HEALTH) | python3 -m json.tool
+health: ## Check localhost by default (override with HEALTH=https://host/health)
+	@curl -sf "$(HEALTH)" | python3 -m json.tool

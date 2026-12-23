@@ -3,6 +3,7 @@ package org.gsio.kkt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -13,6 +14,9 @@ internal class ChatState(
 ) {
     private val history = ChatHistory()
     var fields by mutableStateOf(ParameterFields())
+    val supportsParameters get() = health?.let { it.supportsChatParameters || it.mode.startsWith("triton") } == true
+    val validParameters get() = fields.valid && (fields.parameters == null || supportsParameters)
+
     var messages by mutableStateOf(listOf<ChatMessage>())
     var draft by mutableStateOf("")
     var sending by mutableStateOf(false)
@@ -41,6 +45,8 @@ internal class ChatState(
             if (load?.state == "loading" && !wasLoading) {
                 loadStreamEpoch += 1
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             val (msg, hint) = ConnectionHints.forThrowable(error, chatClient.baseUrl)
             health = null
@@ -81,7 +87,7 @@ internal class ChatState(
 
     fun send() {
         val text = draft.trim()
-        if (text.isEmpty() || sending || !fields.valid) return
+        if (text.isEmpty() || sending || !validParameters) return
         draft = ""
         val options = fields.parameters
         val completion = history.completion(chatClient.baseUrl, health, options, text)
@@ -97,7 +103,7 @@ internal class ChatState(
                     events.collect { event ->
                         if (event.type == "error") failed = true
                         accept(event, reply)
-                        if (!failed && event.type == "done") history.record(text, reply.message.text)
+                        if (!failed && event.type == "done") history.record(text, reply.assembled)
                     }
                 } finally {
                     sending = false

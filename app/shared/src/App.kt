@@ -98,7 +98,7 @@ private fun ChatContent(
                 compact = compactHeader,
                 parameterLabel =
                     when {
-                        !state.fields.valid -> "Parameters !"
+                        !state.validParameters -> "Parameters !"
                         state.fields.parameters != null -> "Parameters •"
                         else -> "Parameters"
                     },
@@ -145,7 +145,7 @@ private fun ChatContent(
                         modelLoading = state.liveLoad?.state == "loading",
                         onSend = state::send,
                         onStop = state::stop,
-                        validParameters = state.fields.valid,
+                        validParameters = state.validParameters,
                     )
                 }
                 androidx.compose.animation.AnimatedVisibility(
@@ -171,6 +171,7 @@ private fun ChatContent(
             onDismiss = { state.showSettings = false },
             onSaved = {
                 state.showSettings = false
+                state.health = null
                 scope.launch { state.refreshHealth() }
             },
         )

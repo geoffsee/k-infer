@@ -6,13 +6,17 @@ The server starts with `KInferConfig.fromEnv()`. Embedded callers can pass `KInf
 
 Set `K_INFER_SERVER_URL` to an existing server URL such as `https://inference.example.org` in the environment or the checkout’s ignored `.env.secrets` file. The desktop app connects directly and never starts a local server in this mode. Settings changes and model selection affect the connected server. The environment takes precedence. Use `K_INFER_SERVER_URL= make run` to restore local startup for one run.
 
+`make health` checks localhost independently of the desktop connection. Use `make health HEALTH=https://inference.example.org/health` to check a remote server.
+
 ## Request parameters
 
 Use **Parameters** in the chat toolbar to show or hide the right sidebar. Changes apply to the next message and stay in effect until **Reset to defaults** or **New chat**. Closing the panel keeps the values. They do not change server settings.
 
 The local chat defaults are 96 output tokens and temperature 0. Set a positive token limit for longer replies, choose a temperature from 0 to 2, or enter system instructions. The thinking switch affects local models that support the thinking template.
 
-Older Triton servers accept custom options through Chat Completions. After the first customized request, the client uses that endpoint for the rest of the chat and includes up to six previous exchanges. These replies arrive as a single message without per-reply speed metrics. Start a new chat to return to the standard stream.
+Older Triton servers accept custom options through Chat Completions. After the first customized request, the client uses that endpoint for the rest of the chat and includes up to six previous exchanges. These replies arrive as a single message without per-reply speed metrics. **Stop** stops waiting for the reply on the client. The server can keep generating and delay your next message. Start a new chat to return to the standard stream.
+
+For older servers running other backends, only default settings are available. If the client cannot confirm parameter support, use **Check again** or **Reset to defaults** in the panel. Your draft stays in place.
 
 ## Client theme
 

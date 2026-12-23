@@ -17,11 +17,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 internal data class ParameterFields(
     val tokens: String = "",
@@ -61,7 +63,21 @@ internal fun RequestPanel(
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            ) controls@{
+                if (!state.supportsParameters) {
+                    val scope = rememberCoroutineScope()
+                    Text(
+                        if (state.health == null) {
+                            "Connect to check parameter support. Reset to send with defaults."
+                        } else {
+                            "This server only supports default settings for this backend. Reset any overrides to send."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = chatColors.secondaryText,
+                    )
+                    TextButton(onClick = { scope.launch { state.refreshHealth() } }) { Text("Check again") }
+                    return@controls
+                }
                 Text(
                     "Changes apply to the next message. Leave fields blank for defaults.",
                     style = MaterialTheme.typography.bodySmall,
