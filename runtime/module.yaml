@@ -13,6 +13,7 @@ repositories:
 
 dependencies:
   - //core
+  - //gateway-client
   - $libs.aws.s3: exported
   - $ktor.client.core
   - $ktor.client.cio

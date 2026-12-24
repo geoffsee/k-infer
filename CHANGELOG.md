@@ -8,6 +8,7 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Added
 
+- Add the `gateway-client` module and an opt-in `gateway` chat backend, configured through the environment or a gitignored `.env.gateway`.
 - Automatically unload idle Triton models after five minutes by default. Configure the interval with `K_INFER_MODEL_IDLE_SECONDS`.
 
 - Chat Completions accepts `chat_template_kwargs.enable_thinking` for local ChatML models.

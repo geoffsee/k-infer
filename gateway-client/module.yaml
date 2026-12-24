@@ -1,0 +1,25 @@
+product:
+  type: kmp/lib
+  platforms: [jvm, wasmJs]
+
+dependencies:
+  - $ktor.client.core: exported
+  - $ktor.client.contentNegotiation
+  - $ktor.serialization.kotlinx.json
+
+dependencies@jvm:
+  - $ktor.client.cio
+
+dependencies@wasmJs:
+  - $libs.ktor.client.js
+
+test-dependencies:
+  - $ktor.client.mock
+
+settings:
+  ktor: enabled
+  kotlin:
+    serialization: enabled
+
+plugins:
+  code-quality: enabled

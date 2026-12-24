@@ -3,6 +3,7 @@ modules:
   - app/shared
   - app/webApp
   - core
+  - gateway-client
   - plugins/code-quality
   - plugins/native-distribution
   - runtime

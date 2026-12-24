@@ -10,13 +10,21 @@ import org.gsio.kkt.ChatResponse
 import org.gsio.kkt.ConnectionHints
 import org.gsio.kkt.StreamEvent
 
+private const val GATEWAY_TEMPERATURE = 0.2
+
 internal class ChatGeneration(
     private val config: RuntimeConfig,
     private val loader: MetalModelLoader,
     private val cloud: CloudLlmClient,
     private val meter: Meter,
     private val sessions: ChatSessionState,
-) {
+) : AutoCloseable {
+    private val gateway = config.gateway?.let { GatewayChat(it) }
+
+    override fun close() {
+        gateway?.close()
+    }
+
     /**
      * Generates with [leased] when the caller already holds a lease on a local model, so the
      * reply and its metering name that model even if the selection changes meanwhile.
@@ -35,7 +43,7 @@ internal class ChatGeneration(
             when {
                 leased != null -> ChatBackend.Metal
                 explicitEcho -> ChatBackend.Echo
-                else -> ChatBackend.resolve(snap, metalAvailable = false)
+                else -> ChatBackend.resolve(snap, metalAvailable = false, gatewayAvailable = gateway != null)
             }
         val localModel = leased?.ref
         val started = System.nanoTime()
@@ -50,7 +58,7 @@ internal class ChatGeneration(
             if (backend == ChatBackend.Echo) {
                 requestedModel?.takeIf { it.isNotBlank() } ?: "echo"
             } else {
-                localModel ?: backend.modelId(snap.modelName.ifBlank { "metal" })
+                localModel ?: modelIdFor(backend, snap.modelName.ifBlank { "metal" })
             }
         record(
             response,
@@ -80,8 +88,8 @@ internal class ChatGeneration(
                 return@flow
             }
             val localModel = defaultLocalModel()
-            val backend = ChatBackend.resolve(snap, metalAvailable = localModel != null)
-            val model = backend.modelId(localModel ?: snap.modelName)
+            val backend = ChatBackend.resolve(snap, metalAvailable = localModel != null, gatewayAvailable = gateway != null)
+            val model = modelIdFor(backend, localModel ?: snap.modelName)
             emit(StreamEvent(type = "status", mode = backend.label(model), modelName = model))
             val history = sessions.history(sessionId)
             val started = System.nanoTime()
@@ -131,6 +139,10 @@ internal class ChatGeneration(
                 ChatResponse(reply = cloudReply(backend, snap, input, parameters), mode = mode)
             }
 
+            ChatBackend.Gateway -> {
+                ChatResponse(reply = gatewayReply(input, parameters), mode = mode)
+            }
+
             ChatBackend.Echo -> {
                 ChatResponse(reply = "(echo) You said: ${input.user}", mode = mode)
             }
@@ -170,6 +182,18 @@ internal class ChatGeneration(
             temperature = parameters?.temperature ?: 0.2,
             maxTokens = parameters?.maxTokens,
         )
+
+    private fun modelIdFor(
+        backend: ChatBackend,
+        localModel: String,
+    ): String = gateway?.takeIf { backend == ChatBackend.Gateway }?.config?.model ?: backend.modelId(localModel)
+
+    private suspend fun gatewayReply(
+        input: ChatInput,
+        parameters: ChatParameters?,
+    ): String =
+        checkNotNull(gateway) { "The gateway is not configured" }
+            .complete(input, parameters?.temperature ?: GATEWAY_TEMPERATURE, parameters?.maxTokens)
 
     private fun record(
         response: ChatResponse,

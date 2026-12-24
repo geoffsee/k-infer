@@ -43,7 +43,9 @@ class ChatService private constructor(
 
     fun backendMode(): String {
         val snap = config.snapshot()
-        return ChatBackend.resolve(snap, metalOrNull() != null).label(snap.modelName)
+        return ChatBackend
+            .resolve(snap, metalOrNull() != null, gatewayAvailable = config.gateway != null)
+            .label(snap.modelName)
     }
 
     fun health(): ServerHealthResponse {
@@ -81,6 +83,7 @@ class ChatService private constructor(
                     hasOpenAi = !snap.openAiApiKey.isNullOrBlank(),
                     hasGroq = !snap.groqApiKey.isNullOrBlank(),
                     isAppleSilicon = config.isAppleSilicon(),
+                    hasGateway = config.gateway != null && snap.preferredBackend == PreferredBackend.Gateway,
                 ),
             modelLoad = load,
             lastModelLoadMs = loader.lastModelLoadMs.get() ?: load.lastLoadMs,
@@ -269,6 +272,7 @@ class ChatService private constructor(
         components.sessions.close()
         loader.close()
         cloud.close()
+        components.generation.close()
     }
 }
 

@@ -86,6 +86,7 @@ private val providers =
         "triton-metal" to "Server model (Triton)",
         "openai" to "OpenAI",
         "groq" to "Groq",
+        "gateway" to "Gateway",
         "echo" to "Echo (testing)",
     )
 

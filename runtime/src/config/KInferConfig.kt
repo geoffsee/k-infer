@@ -12,6 +12,8 @@ data class KInferConfig(
     val groqApiKey: String? = null,
     /** Null until a model store config file exists. */
     val modelStore: ModelStoreConfig? = null,
+    /** Null until a gateway URL is configured. */
+    val gateway: GatewayConfig? = null,
 ) {
     fun toRuntimeConfig(): RuntimeConfig =
         RuntimeConfig(
@@ -21,6 +23,7 @@ data class KInferConfig(
             initialModelName = modelName,
             initialModelRepositoryPath = modelRepositoryPath,
             modelStore = modelStore,
+            gateway = gateway,
         )
 
     companion object {
@@ -32,6 +35,7 @@ data class KInferConfig(
                 openAiApiKey = System.getenv("OPENAI_API_KEY"),
                 groqApiKey = System.getenv("GROQ_API_KEY"),
                 modelStore = ModelStoreConfig.fromEnv(),
+                gateway = GatewayConfig.fromEnv(),
             )
     }
 }

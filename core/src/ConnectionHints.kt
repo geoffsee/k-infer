@@ -41,12 +41,14 @@ object ConnectionHints {
         }
     }
 
+    @Suppress("LongParameterList")
     fun setupHints(
         hasMetalBackend: Boolean,
         hasModelWeights: Boolean,
         hasOpenAi: Boolean,
         hasGroq: Boolean,
         isAppleSilicon: Boolean,
+        hasGateway: Boolean = false,
     ): List<String> =
         buildList {
             when {
@@ -66,8 +68,9 @@ object ConnectionHints {
                     add("No local Triton models configured. Set TRITON_MODEL_REPOSITORY / model name in Settings.")
                 }
             }
+            val hasRemoteInference = hasOpenAi || hasGroq || hasGateway
             val hasLocalInference = hasMetalBackend && hasModelWeights
-            if (!hasOpenAi && !hasGroq && !hasLocalInference) {
+            if (!hasRemoteInference && !hasLocalInference) {
                 add("No OPENAI_API_KEY / GROQ_API_KEY set — server will echo until you add one in Settings or .env.secrets.")
             }
         }

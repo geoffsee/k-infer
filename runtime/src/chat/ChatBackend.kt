@@ -8,6 +8,7 @@ internal enum class ChatBackend {
     OpenAI,
     Groq,
     Echo,
+    Gateway,
     ;
 
     fun label(modelName: String): String =
@@ -16,6 +17,7 @@ internal enum class ChatBackend {
             OpenAI -> "openai"
             Groq -> "groq"
             Echo -> "echo"
+            Gateway -> "gateway"
         }
 
     fun modelId(localModel: String): String =
@@ -24,12 +26,14 @@ internal enum class ChatBackend {
             OpenAI -> "gpt-4o-mini"
             Groq -> "llama-3.1-8b-instant"
             Echo -> "echo"
+            Gateway -> "gateway"
         }
 
     companion object {
         fun resolve(
             snap: RuntimeConfig.State,
             metalAvailable: Boolean,
+            gatewayAvailable: Boolean = false,
         ): ChatBackend {
             val available =
                 buildList {
@@ -37,6 +41,8 @@ internal enum class ChatBackend {
                     if (!snap.openAiApiKey.isNullOrBlank()) add(OpenAI)
                     if (!snap.groqApiKey.isNullOrBlank()) add(Groq)
                     add(Echo)
+                    // Listed after Echo so Auto never sends prompts to the gateway.
+                    if (gatewayAvailable) add(Gateway)
                 }
             val preferred =
                 when (snap.preferredBackend) {
@@ -45,6 +51,7 @@ internal enum class ChatBackend {
                     PreferredBackend.OpenAI -> OpenAI
                     PreferredBackend.Groq -> Groq
                     PreferredBackend.Echo -> Echo
+                    PreferredBackend.Gateway -> Gateway
                 }
             return preferred.takeIf { it in available } ?: Echo
         }

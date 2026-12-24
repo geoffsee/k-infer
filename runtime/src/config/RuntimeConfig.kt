@@ -12,6 +12,7 @@ enum class PreferredBackend {
     OpenAI,
     Groq,
     Echo,
+    Gateway,
     ;
 
     companion object {
@@ -22,6 +23,7 @@ enum class PreferredBackend {
                 "openai" -> OpenAI
                 "groq" -> Groq
                 "echo" -> Echo
+                "gateway" -> Gateway
                 else -> Auto
             }
     }
@@ -33,6 +35,7 @@ enum class PreferredBackend {
             OpenAI -> "openai"
             Groq -> "groq"
             Echo -> "echo"
+            Gateway -> "gateway"
         }
 }
 
@@ -48,6 +51,8 @@ class RuntimeConfig
         initialModelVersion: String? = System.getenv("TRITON_MODEL_VERSION"),
         /** Immutable model-store configuration; remote provisioning reads it but /settings cannot replace it. */
         val modelStore: ModelStoreConfig? = null,
+        /** Immutable like [modelStore], so /settings can select the gateway but never read or redirect it. */
+        val gateway: GatewayConfig? = null,
     ) {
         private val state =
             AtomicReference(
@@ -168,7 +173,9 @@ class RuntimeConfig
         }
 
         fun hasMetalBackend(): Boolean {
-            if (snapshot().preferredBackend in setOf(PreferredBackend.Echo, PreferredBackend.OpenAI, PreferredBackend.Groq)) return false
+            val remoteOnly =
+                setOf(PreferredBackend.Echo, PreferredBackend.OpenAI, PreferredBackend.Groq, PreferredBackend.Gateway)
+            if (snapshot().preferredBackend in remoteOnly) return false
             return runCatching { NativeProvisioner.shared() }.isSuccess
         }
 

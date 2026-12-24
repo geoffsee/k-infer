@@ -35,6 +35,16 @@ Start the desktop application:
 
 With no inference backend or cloud credentials configured, k-infer operates in echo mode.
 
+### Remote gateway (optional)
+
+Chat can also be routed to a remote inference gateway through the `gateway-client` module. Copy `.env.gateway.example` to `.env.gateway` (gitignored), fill in your own values, and opt in:
+
+```bash
+K_INFER_BACKEND=gateway ./kotlin run -m server
+```
+
+The server has no built-in authentication, so anyone who can reach it can use the configured gateway credential.
+
 To enable GPU-accelerated inference, follow the platform-specific installation instructions.
 
 The server binds to all interfaces on port 8080 and has no built-in authentication. Keep it on a trusted network. Read the [security policy](SECURITY.md) before deployment.
