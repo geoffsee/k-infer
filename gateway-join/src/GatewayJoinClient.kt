@@ -15,6 +15,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -45,11 +46,13 @@ data class JoinTimings(
 internal suspend fun <T> withConnectTimeout(
     timeout: Duration,
     block: suspend () -> T,
-): T = withTimeoutOrNull(timeout) { block() } ?: throw IOException("websocket handshake timed out")
+): T = withTimeoutOrNull(timeout) { block() } ?: throw HandshakeTimeoutException()
+
+internal class HandshakeTimeoutException : IOException("websocket handshake timed out")
 
 /** The gateway closed the tunnel in a way that must not be retried. */
 class FatalCloseException(
-    code: Short,
+    val code: Short,
 ) : IllegalStateException("fatal websocket close ($code)")
 
 /**
@@ -62,14 +65,26 @@ class GatewayJoinClient(
 ) {
     private val log = LoggerFactory.getLogger(GatewayJoinClient::class.java)
 
+    private val tracker = JoinStatusTracker(options.name)
+
+    /** Live connection state, safe to show to users. */
+    val status: StateFlow<GatewayJoinSnapshot> get() = tracker.status
+
     /**
      * Runs the reconnect loop until cancelled. Throws only on unrecoverable errors: invalid
      * options, a rejected bootstrap token, or a fatal close code.
      */
     suspend fun run() {
-        options.validate()
-        val instanceId = resolveInstanceId(options)
-        createHttpClient().use { http -> reconnectLoop(Tunnel(http, instanceId)) }
+        tracker.connecting()
+        try {
+            attempt {
+                options.validate()
+                val instanceId = resolveInstanceId(options)
+                createHttpClient().use { http -> reconnectLoop(Tunnel(http, instanceId)) }
+            }.onFailure(tracker::fatal).getOrThrow()
+        } finally {
+            tracker.stopped()
+        }
     }
 
     private fun createHttpClient(): HttpClient {
@@ -97,6 +112,7 @@ class GatewayJoinClient(
         val proxy = UpstreamProxy(tunnel.http, options)
         var backoff = timings.initialBackoff
         while (true) {
+            tracker.connecting()
             attempt {
                 val socket = connect(tunnel, credentials)
                 serve(socket, reporter, proxy, credentials)
@@ -106,7 +122,8 @@ class GatewayJoinClient(
                     credentials.invalidate()
                     val dead = failure is CredentialsException && failure.bootstrapRejected
                     if (dead || failure is FatalCloseException) throw failure
-                }
+                    tracker.retrying(failure)
+                }.onSuccess { tracker.retrying(null) }
             log.info("reconnecting in {}", backoff)
             delay(backoff)
             backoff = minOf(backoff * 2, timings.maxBackoff)
@@ -133,6 +150,7 @@ class GatewayJoinClient(
         proxy: UpstreamProxy,
         credentials: GatewayCredentials,
     ) {
+        tracker.connected()
         try {
             attempt {
                 coroutineScope {
@@ -207,6 +225,7 @@ class GatewayJoinClient(
         credentials: GatewayCredentials,
     ) {
         val reason = attempt { withTimeoutOrNull(closeReasonTimeout) { socket.closeReason.await() } }.getOrNull()
+        tracker.closed(reason?.code)
         val code = reason?.code ?: return log.warn("closed (stream end)")
         log.warn("closed: code={} reason={}", code, reason.message)
         if (code == CODE_SESSION_EXPIRED) credentials.invalidate()

@@ -33,6 +33,8 @@ Start the desktop application:
 ./kotlin run -m desktopApp
 ```
 
+The app stays in the menu bar or system tray when its window is closed; quit it from the tray menu. On macOS, `./scripts/package-desktop.sh --app` (or `--dmg`) builds a standalone `k-infer.app` into `build/dist/desktop/`. The packaged app reads `.env.secrets`, `.env.join` and `models/` from `~/.config/k-infer` (or `K_INFER_HOME`). The build is ad-hoc signed, not notarized, and includes local inference only when you set `K_INFER_NATIVE_MODE` and have the matching native bundle.
+
 With no inference backend or cloud credentials configured, k-infer operates in echo mode.
 
 ### Gateway join (optional)

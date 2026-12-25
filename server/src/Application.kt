@@ -21,14 +21,15 @@ private const val SERVER_PORT = 8080
 
 fun main() {
     val runtime = KInferRuntime.start(config = KInferConfig.fromEnv())
+    val gateway = GatewayJoinController(embeddedJoinOptions(SERVER_PORT))
     val server =
         embeddedServer(
             Netty,
             port = SERVER_PORT,
             host = "0.0.0.0",
-            module = { module(runtime) },
+            module = { kInferModule(runtime, gateway) },
         )
-    embeddedJoinOptions(SERVER_PORT)?.let(server::runGatewayJoin)
+    server.runGatewayJoin(gateway)
     server.start(wait = true)
 }
 
@@ -39,13 +40,29 @@ fun Application.module(
             startMetalAsync = false,
         ),
 ) {
-    module(runtime.chat, runtime.openAiCompat(), onClose = { runtime.close() })
+    kInferModule(runtime, GatewayJoinController(options = null))
+}
+
+internal fun Application.kInferModule(
+    runtime: KInferRuntime,
+    gateway: GatewayJoinController,
+) {
+    kInferModule(runtime.chat, runtime.openAiCompat(), { runtime.close() }, gateway)
 }
 
 fun Application.module(
     chat: ChatService,
     openAi: OpenAiCompatService = OpenAiCompatService(chat),
     onClose: () -> Unit = { chat.close() },
+) {
+    kInferModule(chat, openAi, onClose, GatewayJoinController(options = null))
+}
+
+private fun Application.kInferModule(
+    chat: ChatService,
+    openAi: OpenAiCompatService,
+    onClose: () -> Unit,
+    gateway: GatewayJoinController,
 ) {
     val json =
         Json {
@@ -64,6 +81,7 @@ fun Application.module(
     }
     routing {
         installManagementRoutes(chat, json)
+        installGatewayRoutes(gateway)
         installChatRoutes(chat, json)
         // `/ai/v1` is the legacy edge-inference-server prefix, still forwarded by the gateway join client.
         listOf("/v1", "/ai/v1").forEach { prefix ->

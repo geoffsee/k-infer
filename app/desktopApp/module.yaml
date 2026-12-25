@@ -8,6 +8,8 @@ dependencies:
   - $compose.preview
   - $libs.kotlinx.coroutines.swing
   - $libs.logback.classic
+  # Decodes the server's health and gateway status for the tray.
+  - $ktor.serialization.kotlinx.json
 
 test-dependencies:
   - $compose.uiTest
@@ -24,3 +26,17 @@ settings:
 
 plugins:
   code-quality: enabled
+  # ./kotlin do jpackage -m desktopApp. scripts/package-desktop.sh --app also stages the server jar.
+  jpackage:
+    enabled: true
+    appName: k-infer
+    type: app-image
+    vendor: GSIO
+    macPackageIdentifier: org.gsio.kinfer
+    icon: icons/k-infer.icns
+    javaOptions:
+      - -Dapple.awt.application.name=k-infer
+    # jpackage's defaults minus --strip-native-commands: the app starts the bundled server with bin/java.
+    jlinkOptions: --strip-debug --no-man-pages --no-header-files
+    appContent:
+      - ../../build/dist/app-content/server

@@ -7,7 +7,21 @@ object ConnectionHints {
     ): Pair<String, String> {
         val raw = error.message.orEmpty()
         val lowered = raw.lowercase()
-        return when {
+        // The server's own output follows and may mention models, timeouts or connections.
+        return if ("server process exited" in lowered) {
+            raw to "Fix the cause shown above, then retry."
+        } else {
+            classify(error, raw, lowered, baseUrl)
+        }
+    }
+
+    private fun classify(
+        error: Throwable,
+        raw: String,
+        lowered: String,
+        baseUrl: String,
+    ): Pair<String, String> =
+        when {
             "connection refused" in lowered || "failed to connect" in lowered || "connect" in lowered -> {
                 "Couldn't reach the chat server at $baseUrl" to
                     "Start it with `./kotlin run -m server`, or run the desktop app (it boots the server for you)."
@@ -39,7 +53,6 @@ object ConnectionHints {
                     "Check that the server is healthy at $baseUrl/health."
             }
         }
-    }
 
     fun setupHints(
         hasMetalBackend: Boolean,
