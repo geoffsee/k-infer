@@ -31,13 +31,15 @@ private val hopByHopHeaders =
     )
 
 // Credentials never reach the upstream; length and framing headers are recomputed by the client.
-private val droppedRequestHeaders =
+internal val droppedRequestHeaders =
     setOf(
         "host",
         "authorization",
         "cookie",
         "x-api-key",
         "x-join-token",
+        // Marks a same-machine control request; a tunneled caller must never be able to set it.
+        "x-k-infer-local-control",
         USER_ID_HEADER,
         "content-type",
         "content-length",

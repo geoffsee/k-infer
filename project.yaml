@@ -5,6 +5,7 @@ modules:
   - core
   - gateway-join
   - plugins/code-quality
+  - plugins/jpackage
   - plugins/native-distribution
   - runtime
   - server
@@ -14,3 +15,4 @@ modules:
 plugins:
   - ./plugins/native-distribution
   - ./plugins/code-quality
+  - ./plugins/jpackage

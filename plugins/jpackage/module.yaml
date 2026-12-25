@@ -1,0 +1,11 @@
+product: jvm/amper-plugin
+
+description: |
+  Packages a JVM app module into a native app image or installer (.app/.dmg, .msi, .deb, ...) with the JDK's
+  jpackage tool. Run it with `./kotlin do jpackage -m <module>`.
+
+pluginInfo:
+  settingsClass: org.gsio.kinfer.jpackage.JPackageSettings
+
+plugins:
+  code-quality: enabled

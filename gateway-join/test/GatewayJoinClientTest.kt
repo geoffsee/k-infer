@@ -233,10 +233,6 @@ class GatewayJoinClientTest {
             job.cancelAndJoin()
         }
 
-    private fun withGateway(block: suspend kotlinx.coroutines.CoroutineScope.(FakeGateway) -> Unit) {
-        FakeGateway().use { gateway -> runBlocking { withTimeout(TIMEOUT_MILLIS) { block(gateway) } } }
-    }
-
     private companion object {
         const val TIMEOUT_MILLIS = 30_000L
     }

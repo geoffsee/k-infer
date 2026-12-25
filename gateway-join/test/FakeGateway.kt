@@ -192,3 +192,11 @@ class FakeGateway : AutoCloseable {
 
     override fun close() = server.stop(0, 0)
 }
+
+private const val GATEWAY_TEST_TIMEOUT_MILLIS = 30_000L
+
+internal fun withGateway(block: suspend kotlinx.coroutines.CoroutineScope.(FakeGateway) -> Unit) {
+    FakeGateway().use { gateway ->
+        kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(GATEWAY_TEST_TIMEOUT_MILLIS) { block(gateway) } }
+    }
+}

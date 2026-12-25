@@ -10,6 +10,10 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Added
 
+- Desktop menu bar / tray control plane: live server, model and gateway-join status, notifications, server start/stop/restart, gateway pause/resume/reconnect, close-to-tray and a single-instance lock.
+- `GET /gateway/status` and a same-machine-only `POST /gateway/control` for the co-hosted gateway join client.
+- Local `jpackage` Toolchain plugin and `./scripts/package-desktop.sh --app|--dmg` for a standalone macOS `k-infer.app` that bundles the server. When the server exits during startup, the app shows the reason from its output.
+
 - Automatically unload idle Triton models after five minutes by default. Configure the interval with `K_INFER_MODEL_IDLE_SECONDS`.
 
 - Chat Completions accepts `chat_template_kwargs.enable_thinking` for local ChatML models.

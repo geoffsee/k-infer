@@ -1,0 +1,12 @@
+tasks:
+  jpackage:
+    action: !org.gsio.kinfer.jpackage.jpackage
+      appJar: ${module.jar}
+      runtimeClasspath: ${module.runtimeClasspath}
+      mainClass: ${module.settings.jvm.mainClass}
+      moduleRoot: ${module.rootDir}
+      settings: ${pluginSettings}
+      outputDir: ${taskOutputDir}
+
+commands:
+  - jpackage  # ./kotlin do jpackage -m <module>
