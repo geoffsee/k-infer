@@ -1,0 +1,22 @@
+product: jvm/app
+
+dependencies:
+  - $ktor.client.core
+  - $ktor.client.cio
+  - $ktor.client.websockets
+  - $ktor.serialization.kotlinx.json
+  - $libs.logback.classic
+
+test-dependencies:
+  - $ktor.server.netty
+  - $ktor.server.websockets
+
+settings:
+  ktor: enabled
+  kotlin:
+    serialization: enabled
+  jvm:
+    mainClass: org.gsio.kkt.join.MainKt
+
+plugins:
+  code-quality: enabled

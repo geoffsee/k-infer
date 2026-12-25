@@ -2,6 +2,7 @@ product: jvm/app
 
 dependencies:
   - //core
+  - //gateway-join
   - //runtime
   - $ktor.server.core
 

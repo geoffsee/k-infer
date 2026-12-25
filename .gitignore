@@ -10,6 +10,9 @@ captures
 **/xcshareddata/WorkspaceSettings.xcsettings
 xcuserdata
 .env.secrets
+.env.gateway
+.env.join
+.edge-instance-id
 models/
 !runtime/src/models/
 !runtime/src/models/*.kt

@@ -35,6 +35,22 @@ Start the desktop application:
 
 With no inference backend or cloud credentials configured, k-infer operates in echo mode.
 
+### Gateway join (optional)
+
+The server can serve requests tunneled from an Edge Gateway over an outbound WebSocket, replacing the `edge-inference` daemon and its join client. Copy `.env.join.example` to `.env.join` (gitignored), set `GATEWAY_URL` and `JOIN_TOKEN`, and start the server as usual:
+
+```bash
+./kotlin run -m server
+```
+
+The join client starts once the server is listening and uses it as `LOCAL_BASE`. Set `GATEWAY_JOIN=off` to skip it. To proxy the gateway to a different OpenAI-compatible server instead, run the client alone and set `LOCAL_BASE`:
+
+```bash
+./kotlin run -m gateway-join
+```
+
+The instance identity is stored in `.edge-instance-id` (`INSTANCE_ID_FILE`). To keep an existing gateway registration, point it at the old file and stop the old join client first.
+
 To enable GPU-accelerated inference, follow the platform-specific installation instructions.
 
 The server binds to all interfaces on port 8080 and has no built-in authentication. Keep it on a trusted network. Read the [security policy](SECURITY.md) before deployment.

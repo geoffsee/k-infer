@@ -4,6 +4,8 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ## Unreleased
 
+- Add the `gateway-join` module, a Kotlin port of the `edge-inference` join client. The server starts it when `JOIN_TOKEN` is set in the environment or a gitignored `.env.join`, and also serves its OpenAI routes under `/ai/v1`.
+
 - Discover models from paginated S3 bucket listings in the model picker and models API. Published artifacts support version selection, and raw snapshots appear for discovery.
 
 ### Added
