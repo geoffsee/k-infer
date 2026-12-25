@@ -42,7 +42,7 @@ There is no detekt baseline: any finding fails `detekt`. Configuration deviation
 
 `coverage` deletes previous coverage output, then runs each JVM module's tests in a fresh `./kotlin test -m <module> -p jvm` process with the Kover agent attached through `--jvm-args`. Ordinary `./kotlin test` runs are not instrumented.
 
-The report covers first-party production classes (`org.gsio.*`) of every JVM-capable module: `core`, `runtime`, `server`, `app/shared` (JVM), `app/desktopApp`, `plugins/native-distribution`, `plugins/code-quality`, `tools/native-tools`, and `tools/dev-tools`. Modules without tests still count, with their lines uncovered. Wasm-only code (`app/webApp`, `src@wasmJs`) is outside JVM coverage. Only generated code is excluded: Compose resource accessors (`org.gsio.kkt.resources`) and kotlinx.serialization `$$serializer` classes.
+The report covers first-party production classes (`org.gsio.*`) of every JVM-capable module: `core`, `runtime`, `server`, `gateway-join`, `app/shared` (JVM), `app/desktopApp`, `plugins/native-distribution`, `plugins/code-quality`, `tools/native-tools`, and `tools/dev-tools`. Modules without tests still count, with their lines uncovered. Wasm-only code (`app/webApp`, `src@wasmJs`) is outside JVM coverage. Only generated code is excluded: Compose resource accessors (`org.gsio.kkt.resources`) and kotlinx.serialization `$$serializer` classes.
 
 The gate requires at least **70% aggregate line coverage**. Native inference paths in `TritonMetalService` run only with a loaded model, so they remain uncovered in model-free runs and count against the total. Override the minimum for local exploration with `--min-line-coverage`.
 

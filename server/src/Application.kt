@@ -21,12 +21,15 @@ private const val SERVER_PORT = 8080
 
 fun main() {
     val runtime = KInferRuntime.start(config = KInferConfig.fromEnv())
-    embeddedServer(
-        Netty,
-        port = SERVER_PORT,
-        host = "0.0.0.0",
-        module = { module(runtime) },
-    ).start(wait = true)
+    val server =
+        embeddedServer(
+            Netty,
+            port = SERVER_PORT,
+            host = "0.0.0.0",
+            module = { module(runtime) },
+        )
+    embeddedJoinOptions(SERVER_PORT)?.let(server::runGatewayJoin)
+    server.start(wait = true)
 }
 
 fun Application.module(
@@ -62,11 +65,14 @@ fun Application.module(
     routing {
         installManagementRoutes(chat, json)
         installChatRoutes(chat, json)
-        route("/v1") {
-            installModelRoutes(openAi)
-            installChatCompletionRoute(openAi)
-            installResponseRoutes(openAi)
-            installEmbeddingAndImageRoutes(openAi)
+        // `/ai/v1` is the legacy edge-inference-server prefix, still forwarded by the gateway join client.
+        listOf("/v1", "/ai/v1").forEach { prefix ->
+            route(prefix) {
+                installModelRoutes(openAi)
+                installChatCompletionRoute(openAi)
+                installResponseRoutes(openAi)
+                installEmbeddingAndImageRoutes(openAi)
+            }
         }
     }
 }

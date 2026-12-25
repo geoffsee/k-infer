@@ -68,6 +68,7 @@ private fun startServer(
             environment().keys.removeIf { it.startsWith("TRITON_") || it.startsWith("K_INFER_") || it.startsWith("AWS_") }
             environment().putAll(
                 mapOf(
+                    "GATEWAY_JOIN" to "off",
                     "K_INFER_MODEL_STORE_CONFIG" to props.toString(),
                     "K_INFER_MODEL_CACHE" to work.resolve("cache").toString(),
                     "TRITON_MODEL_REPOSITORY" to repo.toString(),
