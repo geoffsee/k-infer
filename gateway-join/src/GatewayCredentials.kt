@@ -50,6 +50,7 @@ internal fun httpGatewayBase(gatewayUrl: String): String =
         .replaceFirst("wss://", "https://", ignoreCase = true)
         .replaceFirst("ws://", "http://", ignoreCase = true)
         .trimEnd('/')
+        .removeSuffix("/join")
 
 /** WebSocket tunnel URL: the gateway URL with a `/join` path and identity query parameters. */
 internal fun joinUrl(

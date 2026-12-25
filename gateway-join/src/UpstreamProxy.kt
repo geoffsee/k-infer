@@ -17,6 +17,19 @@ import java.util.Base64
 
 private const val USER_ID_HEADER = "x-user-id"
 
+// RFC 9110 hop-by-hop fields, plus Connection-nominated names collected at forward time.
+private val hopByHopHeaders =
+    setOf(
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+    )
+
 // Credentials never reach the upstream; length and framing headers are recomputed by the client.
 private val droppedRequestHeaders =
     setOf(
@@ -28,10 +41,19 @@ private val droppedRequestHeaders =
         USER_ID_HEADER,
         "content-type",
         "content-length",
-        "transfer-encoding",
-        "upgrade",
-    )
-private val droppedResponseHeaders = setOf("transfer-encoding", "set-cookie")
+    ) + hopByHopHeaders
+private val droppedResponseHeaders = setOf("set-cookie") + hopByHopHeaders
+
+/** Fixed hop-by-hop names plus every header named by a `Connection` value. */
+internal fun connectionNominatedHeaders(headers: List<Pair<String, String>>): Set<String> =
+    hopByHopHeaders +
+        headers
+            .asSequence()
+            .filter { it.first.equals(HttpHeaders.Connection, ignoreCase = true) }
+            .flatMap { it.second.split(',') }
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
 
 /** One `http_request` tunnel message. */
 internal data class TunnelRequest(
@@ -99,26 +121,30 @@ internal class UpstreamProxy(
         val path = rewriteUpstreamPath(request.path, options.upstreamUserId != null)
         val target = resolveLocalTarget(options.localBase, path)
         val requestMethod = attempt { HttpMethod.parse(request.method) }.getOrDefault(HttpMethod.Get)
+        // Parse Connection nominations from the client before injecting x-user-id.
+        val requestDrop = droppedRequestHeaders + connectionNominatedHeaders(request.headers)
         val statement =
             http.prepareRequest {
                 url(target)
                 method = requestMethod
                 request.headers
-                    .filterNot { (name, _) -> name.lowercase() in droppedRequestHeaders }
+                    .filterNot { (name, _) -> name.lowercase() in requestDrop }
                     .forEach { (name, value) -> header(name, value) }
                 options.upstreamUserId?.let { header(USER_ID_HEADER, it) }
                 body(request, requestMethod)?.let { setBody(it) }
             }
         return statement.execute { response ->
             val bytes = response.bodyAsBytes()
+            val responsePairs =
+                response.headers.entries().flatMap { (name, values) -> values.map { name to it } }
+            val responseDrop = droppedResponseHeaders + connectionNominatedHeaders(responsePairs)
             ControlMessage.HttpResponse(
                 id = request.id,
                 status = response.status.value,
                 headers =
-                    response.headers
-                        .entries()
-                        .filterNot { it.key.lowercase() in droppedResponseHeaders }
-                        .flatMap { (name, values) -> values.map { listOf(name.lowercase(), it) } },
+                    responsePairs
+                        .filterNot { (name, _) -> name.lowercase() in responseDrop }
+                        .map { (name, value) -> listOf(name.lowercase(), value) },
                 bodyBase64 = bytes.takeIf { it.isNotEmpty() }?.let(Base64.getEncoder()::encodeToString),
             )
         }

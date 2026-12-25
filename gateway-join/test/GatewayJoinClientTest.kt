@@ -2,12 +2,14 @@ package org.gsio.kkt.join
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,6 +17,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 class GatewayJoinClientTest {
     @Test
@@ -55,7 +58,8 @@ class GatewayJoinClientTest {
             tunnel.send(
                 """{"v":1,"type":"http_request","id":"r1","method":"POST","path":"/ai/v1/chat/completions",""" +
                     """"headers":[["content-type","application/json"],["content-length","15"],["x-user-id","spoofed"],""" +
-                    """["authorization","Bearer client"],["cookie","a=b"]],"bodyBase64":"$body"}""",
+                    """["authorization","Bearer client"],["cookie","a=b"],["connection","x-hop"],["x-hop","local-only"]],""" +
+                    """"bodyBase64":"$body"}""",
             )
             val response = tunnel.next("http_response")
 
@@ -66,13 +70,66 @@ class GatewayJoinClientTest {
             val names = response.headerPairs("headers").map { it.first }
             assertTrue("content-type" in names)
             assertFalse("set-cookie" in names || "transfer-encoding" in names)
+            assertFalse("connection" in names || "x-hop" in names)
             val upstream = gateway.upstreamRequests.single()
             assertEquals(listOf("quota-user"), upstream.userIds)
             assertEquals("""{"stream":true}""", upstream.body)
             assertEquals("application/json", upstream.contentType)
             assertNull(upstream.authorization)
             assertNull(upstream.cookie)
+            assertNull(upstream.connection)
+            assertNull(upstream.hop)
             job.cancelAndJoin()
+        }
+
+    @Test
+    fun returnsRedirectsWithoutLeavingLocalBase() =
+        withGateway { gateway ->
+            val job = launch { gateway.client().run() }
+            val tunnel = gateway.nextTunnel()
+
+            tunnel.send("""{"v":1,"type":"http_request","id":"redir","method":"GET","path":"/v1/redirect","headers":[]}""")
+            val response = tunnel.next("http_response")
+
+            assertEquals("redir", response.string("id"))
+            assertEquals("302", response.getValue("status").jsonPrimitive.content)
+            val location =
+                response
+                    .headerPairs("headers")
+                    .firstOrNull { it.first.equals("location", ignoreCase = true) }
+                    ?.second
+            assertEquals("http://evil.example.test/stolen", location)
+            assertTrue(gateway.upstreamRequests.isEmpty())
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun stripsHopByHopResponseHeaders() =
+        withGateway { gateway ->
+            val job = launch { gateway.client().run() }
+            val tunnel = gateway.nextTunnel()
+
+            tunnel.send("""{"v":1,"type":"http_request","id":"hop","method":"GET","path":"/v1/hop","headers":[]}""")
+            val response = tunnel.next("http_response")
+            val names = response.headerPairs("headers").map { it.first.lowercase() }
+
+            assertEquals("hop", response.string("id"))
+            assertTrue("x-ok" in names)
+            assertFalse("connection" in names || "x-hop" in names)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun handshakeTimeoutIsRetryableIoException() =
+        runBlocking {
+            val failure =
+                assertFailsWith<IOException> {
+                    withConnectTimeout(40.milliseconds) {
+                        delay(250)
+                        "connected"
+                    }
+                }
+            assertTrue("timed out" in failure.message.orEmpty())
         }
 
     @Test

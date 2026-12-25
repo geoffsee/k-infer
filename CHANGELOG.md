@@ -37,6 +37,8 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Fixed
 
+- Gateway join: retry WebSocket handshake timeouts, refuse redirect following outside `LOCAL_BASE`, normalize a `/join`-suffixed `GATEWAY_URL`, reject malformed upstream timeouts, avoid echoing CLI secrets, strip hop-by-hop headers, and isolate embedded join tests from `.env.join`.
+
 - Route named local chat, embedding, and image requests to the requested model and version. Serve additional models from the local repository and verified model-store cache on demand through the same in-process Triton server.
 
 - libllama chat completions use the remaining sequence context when the caller omits an output limit.

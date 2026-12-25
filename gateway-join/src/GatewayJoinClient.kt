@@ -17,11 +17,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import org.slf4j.LoggerFactory
+import java.io.IOException
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 private const val MILLIS_PER_SECOND = 1000L
@@ -30,13 +31,21 @@ private const val CODE_POLICY_VIOLATION: Short = 1008
 private const val CODE_REPLACED: Short = 4001
 private const val CODE_SESSION_EXPIRED: Short = 4401
 private val closeReasonTimeout = 5.seconds
+private val defaultConnectTimeout = CONNECT_TIMEOUT_MILLIS.milliseconds
 
 /** Reconnect and reporting cadence. */
 data class JoinTimings(
     val reportInterval: Duration = 60.seconds,
     val initialBackoff: Duration = 1.seconds,
     val maxBackoff: Duration = 30.seconds,
+    val connectTimeout: Duration = defaultConnectTimeout,
 )
+
+/** Awaits [block] until [timeout], converting a local timeout into a retryable [IOException]. */
+internal suspend fun <T> withConnectTimeout(
+    timeout: Duration,
+    block: suspend () -> T,
+): T = withTimeoutOrNull(timeout) { block() } ?: throw IOException("websocket handshake timed out")
 
 /** The gateway closed the tunnel in a way that must not be retried. */
 class FatalCloseException(
@@ -67,6 +76,7 @@ class GatewayJoinClient(
         val timeoutMillis = options.upstreamTimeoutSeconds * MILLIS_PER_SECOND
         return HttpClient(CIO) {
             engine { requestTimeout = 0 }
+            followRedirects = false
             install(HttpTimeout) {
                 requestTimeoutMillis = timeoutMillis
                 socketTimeoutMillis = timeoutMillis
@@ -109,7 +119,7 @@ class GatewayJoinClient(
     ): DefaultClientWebSocketSession {
         val token = credentials.sessionToken()
         log.info("connecting")
-        return withTimeout(CONNECT_TIMEOUT_MILLIS) {
+        return withConnectTimeout(timings.connectTimeout) {
             tunnel.http.webSocketSession(joinUrl(options.gatewayUrl, tunnel.instanceId, options.name)) {
                 header(HttpHeaders.Authorization, "Bearer $token")
                 options.name?.let { header("X-Instance-Name", it) }

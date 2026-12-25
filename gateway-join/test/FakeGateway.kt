@@ -8,6 +8,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
+import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
 import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.get
@@ -38,10 +39,13 @@ data class CredentialRequest(
 )
 
 data class UpstreamRequest(
+    val path: String,
     val userIds: List<String>,
     val authorization: String?,
     val cookie: String?,
     val contentType: String?,
+    val connection: String?,
+    val hop: String?,
     val body: String,
 )
 
@@ -124,17 +128,31 @@ class FakeGateway : AutoCloseable {
                             """{"id":"echo","owned_by":"k-infer","capability":"chat"}]}""",
                     )
                 }
+                get("/v1/redirect") {
+                    call.respondRedirect("http://evil.example.test/stolen")
+                }
+                get("/v1/hop") {
+                    call.response.header(HttpHeaders.Connection, "x-hop")
+                    call.response.header("x-hop", "local-only")
+                    call.response.header("x-ok", "keep")
+                    call.respondText("hop")
+                }
                 post("/{path...}") {
                     val headers = call.request.headers
                     upstreamRequests +=
                         UpstreamRequest(
+                            call.request.local.uri,
                             headers.getAll("x-user-id").orEmpty(),
                             headers[HttpHeaders.Authorization],
                             headers[HttpHeaders.Cookie],
                             headers[HttpHeaders.ContentType],
+                            headers[HttpHeaders.Connection],
+                            headers["x-hop"],
                             call.receiveText(),
                         )
                     call.response.header(HttpHeaders.SetCookie, "a=b")
+                    call.response.header(HttpHeaders.Connection, "x-hop")
+                    call.response.header("x-hop", "local-only")
                     call.respondTextWriter(ContentType.Text.EventStream) {
                         write("data: one\n\n")
                         flush()

@@ -23,13 +23,18 @@ internal fun parseArguments(arguments: List<String>): Map<String, String> {
     while (iterator.hasNext()) {
         val argument = iterator.next()
         val flag = argument.substringBefore('=')
-        val key = requireNotNull(flags[flag]) { "Unknown option $flag; expected one of ${flags.keys.joinToString()}" }
+        val key =
+            flags[flag]
+                ?: throw IllegalArgumentException("Unknown option; expected one of ${flags.keys.joinToString()}")
         values[key] =
             if ('=' in argument) {
                 argument.substringAfter('=')
             } else {
                 require(iterator.hasNext()) { "Missing value for $flag" }
-                iterator.next()
+                val value = iterator.next()
+                // A following flag means this option's value was omitted (avoids treating secrets as flags).
+                require(value.substringBefore('=') !in flags) { "Missing value for $flag" }
+                value
             }
     }
     return values

@@ -81,6 +81,17 @@ class JoinOptionsTest {
     }
 
     @Test
+    fun rejectsMalformedUpstreamTimeout() {
+        assertEquals(1200, JoinOptions.parseUpstreamTimeout(null))
+        assertEquals(5, JoinOptions.parseUpstreamTimeout("5"))
+        assertFailsWith<IllegalArgumentException> { JoinOptions.parseUpstreamTimeout("60s") }
+        assertFailsWith<IllegalArgumentException> { JoinOptions.parseUpstreamTimeout("0") }
+        assertFailsWith<IllegalArgumentException> {
+            JoinOptions.fromEnv(mapOf("JOIN_TOKEN" to "ejt_x", "UPSTREAM_TIMEOUT_SECS" to "60s"), directory())
+        }
+    }
+
+    @Test
     fun persistsInstanceId() {
         val file = directory().resolve("nested/.edge-instance-id")
         val options = JoinOptions("ws://h", "ejt_x", instanceIdFile = file)
@@ -98,7 +109,14 @@ class JoinOptionsTest {
             mapOf("LOCAL_BASE" to "http://h", "INSTANCE_NAME" to "n"),
             parseArguments(listOf("--local", "http://h", "--name=n")),
         )
-        assertFailsWith<IllegalArgumentException> { parseArguments(listOf("--nope")) }
         assertFailsWith<IllegalArgumentException> { parseArguments(listOf("--local")) }
+        val unknown = assertFailsWith<IllegalArgumentException> { parseArguments(listOf("--nope")) }
+        assertFalse("--nope" in unknown.message.orEmpty())
+        val missing =
+            assertFailsWith<IllegalArgumentException> {
+                parseArguments(listOf("--local", "--token", "ejt_secret_token"))
+            }
+        assertEquals("Missing value for --local", missing.message)
+        assertFalse("ejt_secret_token" in missing.message.orEmpty())
     }
 }

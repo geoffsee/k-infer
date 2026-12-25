@@ -11,15 +11,21 @@ import kotlinx.coroutines.launch
 import org.gsio.kkt.join.GatewayJoinClient
 import org.gsio.kkt.join.JoinOptions
 import org.slf4j.LoggerFactory
+import java.nio.file.Path
 
 /** Join options for the co-hosted client, or null when unconfigured or `GATEWAY_JOIN=off`. */
 internal fun embeddedJoinOptions(
     port: Int,
     environment: Map<String, String> = System.getenv(),
+    workingDirectory: Path = Path.of(System.getProperty("user.dir")),
 ): JoinOptions? {
     if (environment["GATEWAY_JOIN"]?.lowercase() in setOf("off", "false", "0")) return null
     // The default LOCAL_BASE is this server; an explicit environment or file value still wins.
-    return JoinOptions.fromEnv(environment, defaultLocalBase = "http://127.0.0.1:$port")
+    return JoinOptions.fromEnv(
+        environment = environment,
+        workingDirectory = workingDirectory,
+        defaultLocalBase = "http://127.0.0.1:$port",
+    )
 }
 
 /** Starts the gateway join client once the server is listening and stops it with the server. */

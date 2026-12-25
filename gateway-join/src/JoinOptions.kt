@@ -52,12 +52,18 @@ data class JoinOptions(
                 token = token,
                 localBase = normalizeLocalBase(values["LOCAL_BASE"] ?: defaultLocalBase),
                 upstreamUserId = values["UPSTREAM_USER_ID", "X_USER_ID"]?.trim(),
-                upstreamTimeoutSeconds =
-                    values["UPSTREAM_TIMEOUT_SECS"]?.toLongOrNull() ?: DEFAULT_UPSTREAM_TIMEOUT_SECONDS,
+                upstreamTimeoutSeconds = parseUpstreamTimeout(values["UPSTREAM_TIMEOUT_SECS"]),
                 name = values["INSTANCE_NAME"],
                 instanceId = values["INSTANCE_ID"],
                 instanceIdFile = base.resolve(values["INSTANCE_ID_FILE"] ?: DEFAULT_INSTANCE_ID_FILE),
             )
+        }
+
+        /** Default only when unset; a present value must parse as a positive Long. */
+        internal fun parseUpstreamTimeout(raw: String?): Long {
+            if (raw == null) return DEFAULT_UPSTREAM_TIMEOUT_SECONDS
+            return raw.toLongOrNull()?.takeIf { it >= 1 }
+                ?: throw IllegalArgumentException("UPSTREAM_TIMEOUT_SECS must be a positive integer")
         }
 
         private class Values(
