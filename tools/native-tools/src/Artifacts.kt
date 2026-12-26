@@ -108,6 +108,7 @@ fun acquire(
             listOf(spec) + (spec["licenses"] as? JsonArray).orEmpty().map { it.asObject("license") }
         }
     for (spec in specs) {
+        if (hostProvidedArtifact(spec, target)) continue
         val path = inputPath(inputs, spec["path"].stringOrNull())
         if (Files.exists(path)) {
             verifyPinned(path, spec)

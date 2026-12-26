@@ -113,6 +113,79 @@ class NativePipelineTest {
     }
 
     @Test
+    fun packageSkipsStaleAbsoluteLibstdcxxWithoutPinCheck() {
+        // Mirrors GX10 deploy locks that pinned /lib/aarch64-linux-gnu/libstdc++.so.6; an apt update
+        // changes the live SHA-256. Host-provided entries must be ignored, not re-hashed.
+        val license = pinned("LICENSE-triton", "licenses/triton-LICENSE")
+        val staleLibstdcxx =
+            buildJsonObject {
+                put("path", "/lib/aarch64-linux-gnu/libstdc++.so.6")
+                put("destination", "lib/libstdc++.so.6")
+                put("sha256", "0".repeat(64))
+                put("component", "libstdc++")
+                put("version", "unknown")
+                put("provenance", "local-file:/lib/aarch64-linux-gnu/libstdc++.so.6")
+                put("licenses", JsonArray(listOf(license)))
+            }
+        val artifacts = JsonArray(linuxArtifacts().toList() + staleLibstdcxx)
+        fixture.writeLock(lockJson(linux = platformConfig("2.39", artifacts)))
+        fixture.write("repo/LICENSE", "Apache")
+        fixture.write("compile/stage/backends/cuda/libtriton_cuda.so")
+        fixture.write("compile/stage/bin/k-infer-probe")
+        Files.writeString(
+            buildOutput.resolve("build-evidence.json"),
+            formatJson(
+                buildJsonObject {
+                    put("platform", LINUX_CUDA)
+                    put("lockSha256", digest(fixture.lockPath))
+                    put("sourceSha256", "abc")
+                },
+            ),
+        )
+        val bundling =
+            NativeHost(run = {
+                calls += it
+                ""
+            }, inspect = { path, _ ->
+                val name = path.fileName.toString()
+                if (name == "libtritonserver.so") {
+                    BinaryInfo(
+                        listOf("/lib/aarch64-linux-gnu/libstdc++.so.6", "libc.so.6"),
+                        listOf("\$ORIGIN"),
+                        baseline = "2.17",
+                    )
+                } else {
+                    linuxInfos.getValue(name)
+                }
+            })
+        val output = root.resolve("bundles-libstdcxx")
+        bundling.packageBundle(NativeJob(root.resolve("repo"), fixture.lockPath, inputs, output, LINUX_CUDA), buildOutput)
+        val bundle = output.resolve(LINUX_CUDA)
+        val manifest = verifyBundle(bundle, LINUX_CUDA, release = false)
+        val paths = manifest.arr("files").map { it.jsonObject.str("path") }
+        assertTrue("lib/libstdc++.so.6" !in paths)
+        assertTrue(calls.none { it.getOrNull(1) == "--replace-needed" && it.any { arg -> "libstdc++" in arg } })
+    }
+
+    @Test
+    fun acquireSkipsHostProvidedLibstdcxxPin() {
+        val bundled =
+            buildJsonObject {
+                put("path", "lib/libtritonserver.so")
+                put("sha256", digest(fixture.write("inputs/lib/libtritonserver.so", "core")))
+                put("destination", "lib/libtritonserver.so")
+            }
+        val stale =
+            buildJsonObject {
+                put("path", "/lib/aarch64-linux-gnu/libstdc++.so.6")
+                put("destination", "lib/libstdc++.so.6")
+                put("sha256", "0".repeat(64))
+            }
+        fixture.writeLock(lockJson(linux = platformConfig("2.39", JsonArray(listOf(bundled, stale)))))
+        acquire(fixture.lockPath, inputs, LINUX_CUDA) { _, _ -> error("host libstdc++ must not be fetched") }
+    }
+
+    @Test
     fun packagesLibllamaBackendWhenItsRuntimeIsPinned() {
         preparePackage(extraLibraries = listOf("libllama.so.1"))
         val plugin = "backends/libllama/libtriton_libllama.so"

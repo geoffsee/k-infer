@@ -34,7 +34,7 @@
       "blockers": [
         "Pin Linux Arm64 Triton SDK/JNI and JavaCPP inputs",
         "Pin CUDA 13 sm_121 toolchain and cudart redistribution evidence",
-        "Validate glibc 2.39 and packaged libstdc++ symbol versions",
+        "Validate glibc 2.39 against the host; libstdc++.so.6 is host-provided and must not be packaged",
         "Run clean-host GB10 integration without preinstalled Triton"
       ]
     }
