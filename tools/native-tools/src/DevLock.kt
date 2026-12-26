@@ -33,7 +33,12 @@ fun NativeHost.devlock(
 ) {
     checkTarget(target)
     val config = readJsonObject(inputs.resolve("devlock-inputs.json"))
-    val artifacts = config.arr("artifacts").map { declaredArtifact(inputs, it.asObject("artifact")) }.toMutableList()
+    val artifacts =
+        config
+            .arr("artifacts")
+            .map { declaredArtifact(inputs, it.asObject("artifact")) }
+            .filterNot { hostProvidedArtifact(it, target) }
+            .toMutableList()
     // Explicitly declared search directories for @rpath/$ORIGIN-style references. No implicit search.
     val search = config.arr("searchDirs").map { inputPath(inputs, it.stringOrNull()) }
     val baseline = walkDevelopmentClosure(inputs, target, search, artifacts)
