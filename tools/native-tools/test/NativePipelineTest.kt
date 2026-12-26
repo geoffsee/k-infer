@@ -175,11 +175,18 @@ class NativePipelineTest {
                 put("sha256", digest(fixture.write("inputs/lib/libtritonserver.so", "core")))
                 put("destination", "lib/libtritonserver.so")
             }
+        val staleLicense =
+            buildJsonObject {
+                put("path", "/usr/share/doc/libstdc++6/copyright")
+                put("destination", "licenses/libstdcxx-LICENSE")
+                put("sha256", "0".repeat(64))
+            }
         val stale =
             buildJsonObject {
                 put("path", "/lib/aarch64-linux-gnu/libstdc++.so.6")
                 put("destination", "lib/libstdc++.so.6")
                 put("sha256", "0".repeat(64))
+                put("licenses", JsonArray(listOf(staleLicense)))
             }
         fixture.writeLock(lockJson(linux = platformConfig("2.39", JsonArray(listOf(bundled, stale)))))
         acquire(fixture.lockPath, inputs, LINUX_CUDA) { _, _ -> error("host libstdc++ must not be fetched") }

@@ -103,12 +103,14 @@ fun acquire(
     checkTarget(target)
     val config = readLock(lockPath).obj("platforms").obj(target)
     val specs =
-        config.arr("artifacts").flatMap { artifact ->
-            val spec = artifact.asObject("artifact")
-            listOf(spec) + (spec["licenses"] as? JsonArray).orEmpty().map { it.asObject("license") }
-        }
+        config
+            .arr("artifacts")
+            .map { it.asObject("artifact") }
+            .filterNot { hostProvidedArtifact(it, target) }
+            .flatMap { spec ->
+                listOf(spec) + (spec["licenses"] as? JsonArray).orEmpty().map { it.asObject("license") }
+            }
     for (spec in specs) {
-        if (hostProvidedArtifact(spec, target)) continue
         val path = inputPath(inputs, spec["path"].stringOrNull())
         if (Files.exists(path)) {
             verifyPinned(path, spec)
