@@ -193,6 +193,156 @@ class NativePipelineTest {
     }
 
     @Test
+    fun acquireSkipsHostLibgccAndVolatileSystemLicensesOnBundledArtifacts() {
+        val gomp = fixture.write("inputs/lib/libgomp.so.1", "gomp-bytes")
+        val systemNotice = root.resolve("fake-doc/libgomp1/copyright")
+        Files.createDirectories(systemNotice.parent)
+        Files.writeString(systemNotice, "GCC RUNTIME LIBRARY EXCEPTION")
+        val bundled =
+            buildJsonObject {
+                put("path", "lib/libgomp.so.1")
+                put("sha256", digest(gomp))
+                put("destination", "lib/libgomp.so.1")
+                put(
+                    "licenses",
+                    JsonArray(
+                        listOf(
+                            buildJsonObject {
+                                put("path", systemNotice.toString())
+                                put("destination", "licenses/libgomp-LICENSE")
+                                put("sha256", "0".repeat(64))
+                            },
+                        ),
+                    ),
+                )
+            }
+        val staleLibgcc =
+            buildJsonObject {
+                put("path", "/lib/aarch64-linux-gnu/libgcc_s.so.1")
+                put("destination", "lib/libgcc_s.so.1")
+                put("sha256", "0".repeat(64))
+                put(
+                    "licenses",
+                    JsonArray(
+                        listOf(
+                            buildJsonObject {
+                                put("path", "/usr/share/doc/libgcc-s1/copyright")
+                                put("destination", "licenses/libgcc-LICENSE")
+                                put("sha256", "0".repeat(64))
+                            },
+                        ),
+                    ),
+                )
+            }
+        val staleCudart =
+            buildJsonObject {
+                put("path", "/usr/local/cuda-13.0/targets/sbsa-linux/lib/libcudart.so.13")
+                put("destination", "lib/libcudart.so.13")
+                put("sha256", "0".repeat(64))
+            }
+        val staleNuma =
+            buildJsonObject {
+                put("path", "/lib/aarch64-linux-gnu/libnuma.so.1")
+                put("destination", "lib/libnuma.so.1")
+                put("sha256", "0".repeat(64))
+            }
+        fixture.writeLock(
+            lockJson(linux = platformConfig("2.39", JsonArray(listOf(bundled, staleLibgcc, staleCudart, staleNuma)))),
+        )
+        acquire(fixture.lockPath, inputs, LINUX_CUDA) { _, _ -> error("host or system license inputs must not be fetched") }
+    }
+
+    @Test
+    fun packageCopiesVolatileSystemLicenseWithoutPinCheck() {
+        val licenseBody = "system notice after apt update"
+        val systemNotice = root.resolve("fake-doc/libcublas/copyright")
+        Files.createDirectories(systemNotice.parent)
+        Files.writeString(systemNotice, licenseBody)
+        val cublasLicense =
+            buildJsonObject {
+                put("path", systemNotice.toString())
+                put("destination", "licenses/libcublas-LICENSE")
+                put("sha256", "0".repeat(64))
+            }
+        val artifacts =
+            JsonArray(
+                linuxArtifacts().map { artifact ->
+                    (artifact as JsonObject).with("licenses" to JsonArray(listOf(cublasLicense)))
+                },
+            )
+        fixture.writeLock(lockJson(linux = platformConfig("2.39", artifacts)))
+        fixture.write("repo/LICENSE", "Apache")
+        fixture.write("compile/stage/backends/cuda/libtriton_cuda.so")
+        fixture.write("compile/stage/bin/k-infer-probe")
+        Files.writeString(
+            buildOutput.resolve("build-evidence.json"),
+            formatJson(
+                buildJsonObject {
+                    put("platform", LINUX_CUDA)
+                    put("lockSha256", digest(fixture.lockPath))
+                    put("sourceSha256", "abc")
+                },
+            ),
+        )
+        val output = root.resolve("bundles-system-license")
+        host.packageBundle(NativeJob(root.resolve("repo"), fixture.lockPath, inputs, output, LINUX_CUDA), buildOutput)
+        val bundledNotice = output.resolve("$LINUX_CUDA/licenses/libcublas-LICENSE")
+        assertEquals(licenseBody, Files.readString(bundledNotice))
+        verifyBundle(output.resolve(LINUX_CUDA), LINUX_CUDA, release = false)
+    }
+
+    @Test
+    fun packageSkipsStaleAbsoluteLibgccWithoutPinCheck() {
+        val license = pinned("LICENSE-triton", "licenses/triton-LICENSE")
+        val staleLibgcc =
+            buildJsonObject {
+                put("path", "/lib/aarch64-linux-gnu/libgcc_s.so.1")
+                put("destination", "lib/libgcc_s.so.1")
+                put("sha256", "0".repeat(64))
+                put("component", "libgcc_s")
+                put("version", "unknown")
+                put("provenance", "local-file:/lib/aarch64-linux-gnu/libgcc_s.so.1")
+                put("licenses", JsonArray(listOf(license)))
+            }
+        val artifacts = JsonArray(linuxArtifacts().toList() + staleLibgcc)
+        fixture.writeLock(lockJson(linux = platformConfig("2.39", artifacts)))
+        fixture.write("repo/LICENSE", "Apache")
+        fixture.write("compile/stage/backends/cuda/libtriton_cuda.so")
+        fixture.write("compile/stage/bin/k-infer-probe")
+        Files.writeString(
+            buildOutput.resolve("build-evidence.json"),
+            formatJson(
+                buildJsonObject {
+                    put("platform", LINUX_CUDA)
+                    put("lockSha256", digest(fixture.lockPath))
+                    put("sourceSha256", "abc")
+                },
+            ),
+        )
+        val bundling =
+            NativeHost(run = {
+                calls += it
+                ""
+            }, inspect = { path, _ ->
+                val name = path.fileName.toString()
+                if (name == "libtritonserver.so") {
+                    BinaryInfo(
+                        listOf("/lib/aarch64-linux-gnu/libgcc_s.so.1", "libc.so.6"),
+                        listOf("\$ORIGIN"),
+                        baseline = "2.17",
+                    )
+                } else {
+                    linuxInfos.getValue(name)
+                }
+            })
+        val output = root.resolve("bundles-libgcc")
+        bundling.packageBundle(NativeJob(root.resolve("repo"), fixture.lockPath, inputs, output, LINUX_CUDA), buildOutput)
+        val paths = verifyBundle(output.resolve(LINUX_CUDA), LINUX_CUDA, release = false).arr("files").map { it.jsonObject.str("path") }
+        assertTrue("lib/libgcc_s.so.1" !in paths)
+        assertTrue(calls.none { it.getOrNull(1) == "--replace-needed" && it.any { arg -> "libgcc_s" in arg } })
+    }
+
+    @Test
     fun packagesLibllamaBackendWhenItsRuntimeIsPinned() {
         preparePackage(extraLibraries = listOf("libllama.so.1"))
         val plugin = "backends/libllama/libtriton_libllama.so"

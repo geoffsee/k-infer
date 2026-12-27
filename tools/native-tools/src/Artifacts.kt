@@ -28,14 +28,20 @@ fun verifyPinned(
     if (Files.size(path) > LIMIT) fail("Oversized input: $path")
 }
 
-/** Copies a pinned input, or a pinned jar entry, to [destination] after verifying its hash. */
+/**
+ * Copies an input, or a jar entry, to [destination].
+ * When [verify] is true (default), the source must match the lock SHA-256. Volatile system license
+ * notices set [verify] to false so apt-updated `/usr/share/doc/...` files can still be packaged.
+ */
 fun copyArtifact(
     spec: JsonObject,
     inputs: Path,
     destination: Path,
+    verify: Boolean = true,
 ) {
     val source = inputPath(inputs, spec["path"].stringOrNull())
-    verifyPinned(source, spec)
+    if (verify) verifyPinned(source, spec)
+    if (Files.size(source) > LIMIT) fail("Oversized input: $source")
     Files.createDirectories(destination.parent)
     val entryName = spec["entry"]
     if (entryName != null) {
@@ -108,7 +114,12 @@ fun acquire(
             .map { it.asObject("artifact") }
             .filterNot { hostProvidedArtifact(it, target) }
             .flatMap { spec ->
-                listOf(spec) + (spec["licenses"] as? JsonArray).orEmpty().map { it.asObject("license") }
+                val licenses =
+                    (spec["licenses"] as? JsonArray)
+                        .orEmpty()
+                        .map { it.asObject("license") }
+                        .filterNot { volatileSystemLicense(it, target) }
+                listOf(spec) + licenses
             }
     for (spec in specs) {
         val path = inputPath(inputs, spec["path"].stringOrNull())

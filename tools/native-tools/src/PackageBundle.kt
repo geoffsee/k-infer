@@ -103,9 +103,12 @@ private fun copyLicense(
     val name = notice.str("destination")
     if (!name.startsWith("licenses/")) fail("License files must live under licenses/")
     val destination = context.bundle.resolve(safePath(name))
+    val verify = !volatileSystemLicense(notice, context.target)
     if (!Files.exists(destination)) {
-        copyArtifact(notice, context.inputs, destination)
-    } else if (digest(destination) != notice["sha256"].stringOrNull()) {
+        copyArtifact(notice, context.inputs, destination, verify = verify)
+    } else if (verify && digest(destination) != notice["sha256"].stringOrNull()) {
+        fail("Conflicting license contents")
+    } else if (!verify && digest(destination) != digest(inputPath(context.inputs, notice["path"].stringOrNull()))) {
         fail("Conflicting license contents")
     }
     return name

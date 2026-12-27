@@ -74,10 +74,17 @@ class NativeBundleTest {
     @Test
     fun narrowExternalAllowlist() {
         assertTrue(external("libcuda.so.1", LINUX_CUDA))
-        assertFalse(external("libcudart.so.13", LINUX_CUDA))
+        assertTrue(external("libcudart.so.13", LINUX_CUDA))
+        assertTrue(external("/usr/local/cuda-13.0/targets/sbsa-linux/lib/libcudart.so.13", LINUX_CUDA))
         assertTrue(external("libstdc++.so.6", LINUX_CUDA))
         assertTrue(external("/lib/aarch64-linux-gnu/libstdc++.so.6", LINUX_CUDA))
         assertTrue(external("lib/libstdc++.so.6", LINUX_CUDA))
+        assertTrue(external("libgcc_s.so.1", LINUX_CUDA))
+        assertTrue(external("/lib/aarch64-linux-gnu/libgcc_s.so.1", LINUX_CUDA))
+        assertTrue(external("libnuma.so.1", LINUX_CUDA))
+        assertTrue(external("/lib/aarch64-linux-gnu/libnuma.so.1", LINUX_CUDA))
+        assertFalse(external("libcublas.so.13", LINUX_CUDA))
+        assertFalse(external("libgomp.so.1", LINUX_CUDA))
         assertFalse(external("/opt/homebrew/lib/libz.dylib", MACOS_METAL))
         assertTrue(external("/usr/lib/libSystem.B.dylib", MACOS_METAL))
         assertTrue(external("/System/Library/Frameworks/Metal.framework/Versions/A/Metal", MACOS_METAL))
@@ -94,6 +101,13 @@ class NativeBundleTest {
             }
         assertTrue(hostProvidedArtifact(absolute, LINUX_CUDA))
         assertFalse(hostProvidedArtifact(absolute, MACOS_METAL))
+        val libgcc =
+            buildJsonObject {
+                put("path", "/lib/aarch64-linux-gnu/libgcc_s.so.1")
+                put("destination", "lib/libgcc_s.so.1")
+                put("sha256", "0".repeat(64))
+            }
+        assertTrue(hostProvidedArtifact(libgcc, LINUX_CUDA))
         val bundled =
             buildJsonObject {
                 put("path", "lib/libtritonserver.so")
@@ -101,6 +115,32 @@ class NativeBundleTest {
                 put("sha256", "0".repeat(64))
             }
         assertFalse(hostProvidedArtifact(bundled, LINUX_CUDA))
+        val copiedCublas =
+            buildJsonObject {
+                put("path", "lib/libcublas.so.13")
+                put("destination", "lib/libcublas.so.13")
+                put("sha256", "0".repeat(64))
+            }
+        assertFalse(hostProvidedArtifact(copiedCublas, LINUX_CUDA))
+    }
+
+    @Test
+    fun volatileSystemLicenseMatchesAbsoluteLinuxPathsOnly() {
+        val systemDoc =
+            buildJsonObject {
+                put("path", "/usr/share/doc/libgcc-s1/copyright")
+                put("destination", "licenses/libgcc-LICENSE")
+                put("sha256", "0".repeat(64))
+            }
+        assertTrue(volatileSystemLicense(systemDoc, LINUX_CUDA))
+        assertFalse(volatileSystemLicense(systemDoc, MACOS_METAL))
+        val relativeCopy =
+            buildJsonObject {
+                put("path", "licenses/libgomp-NOTICE")
+                put("destination", "licenses/libgomp-NOTICE")
+                put("sha256", "0".repeat(64))
+            }
+        assertFalse(volatileSystemLicense(relativeCopy, LINUX_CUDA))
     }
 
     @Test

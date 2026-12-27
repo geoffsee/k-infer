@@ -25,6 +25,9 @@ private val LINUX_EXTERNAL =
         "ld-linux-aarch64.so.1",
         "libcuda.so.1",
         "libstdc++.so.6",
+        "libgcc_s.so.1",
+        "libnuma.so.1",
+        "libcudart.so.13",
     )
 
 fun readLock(path: Path): JsonObject {
@@ -64,6 +67,21 @@ fun hostProvidedArtifact(
     val destination = spec["destination"].stringOrNull()
     val path = spec["path"].stringOrNull()
     return (destination != null && external(destination, target)) || (path != null && external(path, target))
+}
+
+/**
+ * True when a license/notice input is an absolute Linux system path (typically under
+ * `/usr/share/doc/...`). Apt can replace those files; pin-checking the live path fails after updates.
+ * Relative notice copies under `--inputs` stay pinned. Host-library artifacts already drop their
+ * notices via [hostProvidedArtifact]; this covers notices attached to still-bundled libraries.
+ */
+fun volatileSystemLicense(
+    spec: JsonObject,
+    target: String,
+): Boolean {
+    if (target != LINUX_CUDA) return false
+    val path = spec["path"].stringOrNull() ?: return false
+    return path.startsWith("/")
 }
 
 /** Compares dotted numeric versions component by component; a longer version wins a shared prefix. */
