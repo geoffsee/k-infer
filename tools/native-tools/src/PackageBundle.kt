@@ -81,6 +81,8 @@ private fun copyArtifacts(
     val used = mutableSetOf<String>()
     for (element in artifacts) {
         val spec = element.asObject("artifact")
+        // Stale development locks may still list host libs; skip them instead of hashing the live OS file.
+        if (hostProvidedArtifact(spec, context.target)) continue
         val destination = spec.str("destination")
         if (!used.add(destination)) fail("Duplicate artifact destination: $destination")
         if (!spec["version"].truthy() || !spec["provenance"].truthy() || !spec["licenses"].truthy()) {

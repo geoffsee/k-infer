@@ -17,7 +17,7 @@ Remaining input gates:
 
 - Immutable Triton SDK/core/JNI and matching JavaCPP JVM/native inputs, with hashes and provenance. `-LOCAL` and `SNAPSHOT` coordinates alone are not immutable inputs.
 - macOS core rebuilt for the intended 14.0 baseline. The audited development core requires macOS 27.2.
-- Redistribution review and pinned license/notice evidence for every bundled dependency, including protobuf/re2/abseil on macOS and CUDA runtime/libnuma/libstdc++/libgcc on Linux.
+- Redistribution review and pinned license/notice evidence for every bundled dependency, including protobuf/re2/abseil on macOS and CUDA runtime/libnuma/libgcc on Linux. Linux `libstdc++.so.6` is host-provided and must not be pinned or bundled.
 - Linux Arm64 `libjnijavacpp.so`, absent from the inspected local JavaCPP artifacts.
 - Clean-host acceptance on both platforms without preinstalled Triton.
 
@@ -83,7 +83,7 @@ Its `distributionAssembly` task supplies `generated.resources` to runtime, and t
 | `K_INFER_NATIVE_BUNDLES` | Completed bundle root; prefer an absolute path |
 | `K_INFER_NATIVE_DEVELOPMENT` | Only literal `true` permits unapproved development bundle assembly |
 
-The package includes the recursive non-OS dynamic closure, explicit runtime-loaded libraries, probe, backend, build evidence, and license files. macOS load commands use `@loader_path`; modified binaries are ad-hoc signed and verified. Linux libraries use `$ORIGIN`. No build-machine loader search path may remain. The narrow OS allowlist excludes Homebrew, CUDA runtime, libnuma, libstdc++, and libgcc; the NVIDIA driver stays host-provided.
+The package includes the recursive non-OS dynamic closure, explicit runtime-loaded libraries, probe, backend, build evidence, and license files. macOS load commands use `@loader_path`; modified binaries are ad-hoc signed and verified. Linux libraries use `$ORIGIN`. No build-machine loader search path may remain. The narrow Linux host allowlist covers glibc, the dynamic linker, and `libcuda.so.1` plus `libstdc++.so.6` (system `libstdc++6`); Homebrew, CUDA runtime, libnuma, and libgcc stay out of that allowlist and must be pinned when shipped. The NVIDIA driver stays host-provided. Stale lock entries that still name a host library are skipped during package and acquire rather than re-hashed against the live OS file.
 
 ## Provision and load
 

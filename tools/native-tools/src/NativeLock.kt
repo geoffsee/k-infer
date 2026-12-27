@@ -16,7 +16,16 @@ private val MAC_EXTERNAL =
     )
 private val MAC_FRAMEWORKS = setOf("Metal", "Foundation", "CoreFoundation", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers")
 private val LINUX_EXTERNAL =
-    setOf("libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "ld-linux-aarch64.so.1", "libcuda.so.1")
+    setOf(
+        "libc.so.6",
+        "libm.so.6",
+        "libdl.so.2",
+        "libpthread.so.0",
+        "librt.so.1",
+        "ld-linux-aarch64.so.1",
+        "libcuda.so.1",
+        "libstdc++.so.6",
+    )
 
 fun readLock(path: Path): JsonObject {
     val lock = readJsonObject(path)
@@ -35,12 +44,27 @@ fun external(
     target: String,
 ): Boolean =
     if (target == LINUX_CUDA) {
-        name in LINUX_EXTERNAL
+        // Match soname or absolute DT_NEEDED / lock path (e.g. /lib/aarch64-linux-gnu/libstdc++.so.6).
+        baseName(name) in LINUX_EXTERNAL
     } else {
         name in MAC_EXTERNAL ||
             MAC_FRAMEWORKS.any { name == "/System/Library/Frameworks/$it.framework/Versions/A/$it" } ||
             MAC_FRAMEWORKS.any { name == "/System/Library/Frameworks/$it.framework/Versions/C/$it" }
     }
+
+/**
+ * True when a lock artifact names a Linux host library. Such entries must not be pin-verified or
+ * copied into the bundle — an apt update of the live OS file would otherwise fail packaging.
+ */
+fun hostProvidedArtifact(
+    spec: JsonObject,
+    target: String,
+): Boolean {
+    if (target != LINUX_CUDA) return false
+    val destination = spec["destination"].stringOrNull()
+    val path = spec["path"].stringOrNull()
+    return (destination != null && external(destination, target)) || (path != null && external(path, target))
+}
 
 /** Compares dotted numeric versions component by component; a longer version wins a shared prefix. */
 fun compareVersions(

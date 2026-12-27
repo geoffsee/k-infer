@@ -75,11 +75,44 @@ class NativeBundleTest {
     fun narrowExternalAllowlist() {
         assertTrue(external("libcuda.so.1", LINUX_CUDA))
         assertFalse(external("libcudart.so.13", LINUX_CUDA))
-        assertFalse(external("libstdc++.so.6", LINUX_CUDA))
+        assertTrue(external("libstdc++.so.6", LINUX_CUDA))
+        assertTrue(external("/lib/aarch64-linux-gnu/libstdc++.so.6", LINUX_CUDA))
+        assertTrue(external("lib/libstdc++.so.6", LINUX_CUDA))
         assertFalse(external("/opt/homebrew/lib/libz.dylib", MACOS_METAL))
         assertTrue(external("/usr/lib/libSystem.B.dylib", MACOS_METAL))
         assertTrue(external("/System/Library/Frameworks/Metal.framework/Versions/A/Metal", MACOS_METAL))
         assertTrue(external("/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation", MACOS_METAL))
+    }
+
+    @Test
+    fun hostProvidedArtifactMatchesAbsoluteLibstdcxxPath() {
+        val absolute =
+            buildJsonObject {
+                put("path", "/lib/aarch64-linux-gnu/libstdc++.so.6")
+                put("destination", "lib/libstdc++.so.6")
+                put("sha256", "0".repeat(64))
+            }
+        assertTrue(hostProvidedArtifact(absolute, LINUX_CUDA))
+        assertFalse(hostProvidedArtifact(absolute, MACOS_METAL))
+        val bundled =
+            buildJsonObject {
+                put("path", "lib/libtritonserver.so")
+                put("destination", "lib/libtritonserver.so")
+                put("sha256", "0".repeat(64))
+            }
+        assertFalse(hostProvidedArtifact(bundled, LINUX_CUDA))
+    }
+
+    @Test
+    fun closureTreatsAbsoluteLibstdcxxAsHostProvided() {
+        val host =
+            hostWith(
+                BinaryInfo(
+                    dependencies = listOf("/lib/aarch64-linux-gnu/libstdc++.so.6", "libc.so.6"),
+                    baseline = "2.17",
+                ),
+            )
+        host.closure(listOf(root.resolve("liba.so")), LINUX_CUDA, "2.39")
     }
 
     @Test
