@@ -42,6 +42,9 @@ auto TokenizePrompt(const std::string& prompt, size_t max_tokens, Encode encode)
   const size_t document = query == std::string_view::npos ? query : text.find(kDocumentTag, query);
   if (document == std::string_view::npos)
     throw std::invalid_argument("PROMPT exceeds the rerank context and has no <Document> section");
+  // A repeated tag could sit inside the query, so the real document boundary is unknown.
+  if (text.find(kDocumentTag, document + kDocumentTag.size()) != std::string_view::npos)
+    throw std::invalid_argument("PROMPT exceeds the rerank context and has an ambiguous <Document> section");
 
   const size_t body_end = prompt.size() - kSuffix.size();
   const size_t document_start = document + kDocumentTag.size();
