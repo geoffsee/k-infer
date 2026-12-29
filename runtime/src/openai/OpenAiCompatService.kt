@@ -24,6 +24,8 @@ import org.gsio.kkt.OpenAiImagesRequest
 import org.gsio.kkt.OpenAiImagesResponse
 import org.gsio.kkt.OpenAiModel
 import org.gsio.kkt.OpenAiModelList
+import org.gsio.kkt.OpenAiRerankRequest
+import org.gsio.kkt.OpenAiRerankResponse
 import org.gsio.kkt.OpenAiResponseContentPart
 import org.gsio.kkt.OpenAiResponseObject
 import org.gsio.kkt.OpenAiResponseOutputItem
@@ -76,13 +78,13 @@ class OpenAiCompatService(
     fun getModel(id: String): OpenAiModel? = listModels().data.firstOrNull { it.id == id }
 
     suspend fun chatCompletion(request: OpenAiChatCompletionRequest): OpenAiChatCompletionResponse {
-        val resolved = request.copy(model = resolveChatModel(request.model))
+        val resolved = request.copy(model = chat.resolveChatModel(request.model))
         return client.complete(resolved)
     }
 
     fun streamChatCompletion(request: OpenAiChatCompletionRequest): Flow<String> =
         flow {
-            val model = resolveChatModel(request.model)
+            val model = chat.resolveChatModel(request.model)
             val messages =
                 request.messages.mapNotNull { msg ->
                     val content = msg.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -141,7 +143,7 @@ class OpenAiCompatService(
         }
 
     suspend fun createResponse(request: OpenAiResponsesRequest): OpenAiResponseObject {
-        val model = resolveChatModel(request.model)
+        val model = chat.resolveChatModel(request.model)
         val messages = mutableListOf<Pair<String, String>>()
         request.instructions?.takeIf { it.isNotBlank() }?.let { messages += "system" to it }
         request.previousResponseId?.let { prevId ->
@@ -249,6 +251,38 @@ class OpenAiCompatService(
         )
     }
 
+    suspend fun rerank(request: OpenAiRerankRequest): OpenAiRerankResponse {
+        validateRerankRequest(request)
+        request.model
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::requireModelRef)
+        val backend =
+            mediaBackend()
+                ?: throw OpenAiCompatException(
+                    status = 501,
+                    body =
+                        OpenAiErrorBody(
+                            message = "No local rerank model loaded. Load a Triton model with parameters.task=rerank.",
+                            type = "not_implemented_error",
+                            code = "rerank_unavailable",
+                        ),
+                )
+        val model = chat.resolveMediaModel(request.model, "rerank", backend)
+        val prompts = request.documents.map { Qwen3Rerank.composePrompt(request.query, it, request.instruct) }
+        val results =
+            inferMedia("Rerank", model, "rerank_unavailable", "Load a model with parameters.task=rerank and an FP32 SCORE output.") {
+                rankRerankResults(request, backend.score(prompts, model))
+            }
+        val promptTokens = prompts.sumOf { estimateResponseTokens(it) }
+        return OpenAiRerankResponse(
+            id = "rerank-${UUID.randomUUID().toString().take(COMPLETION_ID_LENGTH)}",
+            results = results,
+            model = model,
+            usage = OpenAiUsage(promptTokens = promptTokens, completionTokens = 0, totalTokens = promptTokens),
+        )
+    }
+
     suspend fun images(request: OpenAiImagesRequest): OpenAiImagesResponse {
         val prompt = request.prompt.trim()
         require(prompt.isNotEmpty()) { "prompt must not be blank" }
@@ -281,8 +315,6 @@ class OpenAiCompatService(
             data = listOf(OpenAiImageData(b64Json = b64)),
         )
     }
-
-    private fun resolveChatModel(requested: String?): String = chat.resolveChatModel(requested)
 }
 
 internal fun ChatService.resolveChatModel(requested: String?): String =

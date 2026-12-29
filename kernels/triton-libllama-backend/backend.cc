@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "../rerank/rerank.h"
+#include "gguf_tensors.h"
 #include "scheduler.h"
 #include "triton_io.h"
 
@@ -37,6 +39,13 @@ struct Instance {
   int embedding_dimension = 0;
   bool embedding_task = false;
   std::mutex embedding_mutex;
+  std::unique_ptr<llama_context, decltype(&llama_free)> rerank_context{nullptr, llama_free};
+  std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> rerank_batch{
+      nullptr, llama_batch_ext_free};
+  int rerank_context_tokens = 0;
+  int rerank_batch_tokens = 0;
+  bool rerank_task = false;
+  std::mutex rerank_mutex;
   double load_ms = 0;
 
   ~Instance() {
@@ -94,9 +103,14 @@ std::string ReadStringParameter(const nlohmann::json& config, const char* key,
   return entry["string_value"].get<std::string>();
 }
 
-bool IsEmbeddingTask(const nlohmann::json& config) {
+std::string TaskName(const nlohmann::json& config) {
   auto task = ReadStringParameter(config, "task", "chat");
   for (char& c : task) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return task;
+}
+
+bool IsEmbeddingTask(const nlohmann::json& config) {
+  const auto task = TaskName(config);
   return task == "embed" || task == "embedding" || task == "embeddings";
 }
 
@@ -220,6 +234,107 @@ std::vector<float> ComputeEmbedding(Instance& instance, const std::string& text)
   return output;
 }
 
+std::string ModelMetadata(const llama_model* model, const std::string& key) {
+  char buffer[128];
+  const int32_t length = llama_model_meta_val_str(model, key.c_str(), buffer, sizeof(buffer));
+  return length < 0 ? std::string{} : std::string(buffer);
+}
+
+void RequireRerankHead(const llama_model* model, const std::filesystem::path& file) {
+  const std::string hint =
+      "; convert the Qwen3-Reranker checkpoint with the pinned llama.cpp convert_hf_to_gguf.py";
+  const auto arch = ModelMetadata(model, "general.architecture");
+  if (arch != "qwen3")
+    throw std::invalid_argument("task=rerank supports Qwen3 reranker GGUFs, got '" + arch + "'");
+  if (ModelMetadata(model, arch + ".pooling_type") != std::to_string(LLAMA_POOLING_TYPE_RANK))
+    throw std::invalid_argument("GGUF does not declare pooling_type=RANK" + hint);
+  if (!kinfer::libllama::GgufHeader(file).HasTensor("cls.output.weight"))
+    throw std::invalid_argument("GGUF has no cls.output.weight classifier head" + hint);
+  const char* yes = llama_model_n_cls_out(model) == 2 ? llama_model_cls_label(model, 0) : nullptr;
+  const char* no = yes ? llama_model_cls_label(model, 1) : nullptr;
+  if (!yes || !no || std::string(yes) != "yes" || std::string(no) != "no")
+    throw std::invalid_argument("GGUF classifier labels must be [\"yes\", \"no\"]" + hint);
+}
+
+void InitializeRerankContext(Instance& instance, const SchedulerConfig& config,
+                             const std::filesystem::path& file) {
+  RequireRerankHead(instance.model.get(), file);
+  instance.rerank_context_tokens = config.max_sequence_tokens;
+  instance.rerank_batch_tokens = std::min(config.batch_tokens, instance.rerank_context_tokens);
+
+  auto params = llama_context_default_params();
+  params.n_ctx = static_cast<uint32_t>(instance.rerank_context_tokens);
+  params.n_batch = static_cast<uint32_t>(instance.rerank_batch_tokens);
+  params.n_ubatch = static_cast<uint32_t>(instance.rerank_batch_tokens);
+  params.n_seq_max = 1;
+  params.embeddings = true;
+  params.pooling_type = LLAMA_POOLING_TYPE_RANK;
+  instance.rerank_context.reset(llama_init_from_model(instance.model.get(), params));
+  if (!instance.rerank_context) throw std::runtime_error("Could not create rerank context");
+  if (llama_pooling_type(instance.rerank_context.get()) != LLAMA_POOLING_TYPE_RANK)
+    throw std::runtime_error("Rerank context did not enable RANK pooling");
+  if (llama_n_ctx(instance.rerank_context.get()) < params.n_ctx ||
+      llama_n_batch(instance.rerank_context.get()) < params.n_batch)
+    throw std::runtime_error("Rerank context does not provide the configured capacity");
+  instance.rerank_batch.reset(llama_batch_ext_init(instance.rerank_context.get()));
+  if (!instance.rerank_batch) throw std::runtime_error("Could not create rerank batch");
+}
+
+// The prompt is already formatted, so no BOS/EOS is added; the suffix must stay last.
+std::vector<llama_token> TokenizeForRerank(const llama_vocab* vocab, const std::string& text) {
+  if (text.size() > static_cast<size_t>(INT32_MAX))
+    throw std::invalid_argument("PROMPT is too large to tokenize");
+  const auto text_size = static_cast<int32_t>(text.size());
+  const int32_t required = llama_tokenize(vocab, text.c_str(), text_size, nullptr, 0, false, true);
+  const int64_t capacity = required < 0 ? -static_cast<int64_t>(required) : required;
+  if (capacity > INT32_MAX) throw std::invalid_argument("PROMPT token count is too large");
+  std::vector<llama_token> tokens(static_cast<size_t>(capacity));
+  const int32_t count = llama_tokenize(vocab, text.c_str(), text_size, tokens.data(),
+                                       static_cast<int32_t>(tokens.size()), false, true);
+  if (count < 0) throw std::invalid_argument("Could not tokenize PROMPT");
+  tokens.resize(static_cast<size_t>(count));
+  return tokens;
+}
+
+float ComputeScore(Instance& instance, const std::string& prompt) {
+  const llama_vocab* vocab = llama_model_get_vocab(instance.model.get());
+  const auto tokens = kinfer::rerank::TokenizePrompt(
+      prompt, static_cast<size_t>(instance.rerank_context_tokens),
+      [vocab](const std::string& text) { return TokenizeForRerank(vocab, text); });
+
+  auto* context = instance.rerank_context.get();
+  auto* batch = instance.rerank_batch.get();
+  llama_memory_clear(llama_get_memory(context), true);
+  for (size_t offset = 0; offset < tokens.size();) {
+    llama_batch_ext_clear(batch);
+    const size_t count = std::min(static_cast<size_t>(instance.rerank_batch_tokens),
+                                  tokens.size() - offset);
+    for (size_t i = 0; i < count; ++i) {
+      const size_t token_index = offset + i;
+      const int32_t index = llama_batch_ext_add_token(batch, 0, tokens[token_index]);
+      const llama_pos position = static_cast<llama_pos>(token_index);
+      const bool last_token = token_index + 1 == tokens.size();
+      if (index < 0 || !llama_batch_ext_set_pos(batch, index, &position) ||
+          (last_token && !llama_batch_ext_set_output_embd(batch, index, true)))
+        throw std::runtime_error("Could not populate rerank batch");
+    }
+    const int32_t result = llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch);
+    if (result != 0)
+      throw std::runtime_error("llama_process failed for rerank with code " +
+                               std::to_string(result));
+    offset += count;
+  }
+
+  llama_synchronize(context);
+  // RANK pooling returns the softmaxed [yes, no] class probabilities for Qwen3.
+  const float* classes = llama_get_embeddings_seq(context, 0);
+  if (!classes) throw std::runtime_error("llama.cpp returned no rerank score");
+  const float score = classes[0];
+  if (!std::isfinite(score) || score < 0.0f || score > 1.0f)
+    throw std::runtime_error("Rerank score is outside [0, 1]");
+  return score;
+}
+
 TRITONSERVER_Error_Code ErrorCode(Status status) {
   switch (status) {
     case Status::InvalidArgument: return TRITONSERVER_ERROR_INVALID_ARG;
@@ -282,10 +397,37 @@ void EnqueueEmbedding(Instance& instance, TRITONBACKEND_Request* request,
   SendFinal(request, response, WriteTritonFp32Vector(response, "EMBEDDING", embedding));
 }
 
+void EnqueueScore(Instance& instance, TRITONBACKEND_Request* request,
+                  TRITONBACKEND_Response* response) {
+  std::string prompt, error;
+  if (!ReadTritonStringInput(request, "PROMPT", &prompt, &error))
+    return SendFinal(request, response,
+                     TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, error.c_str()));
+  float score = 0.0f;
+  {
+    std::lock_guard<std::mutex> lock(instance.rerank_mutex);
+    score = ComputeScore(instance, prompt);
+  }
+  SendFinal(request, response, WriteTritonFp32Vector(response, "SCORE", {score}));
+}
+
 void Enqueue(Instance& instance, TRITONBACKEND_Request* request, TRITONBACKEND_Response* response) {
   const bool want_embedding = IsOutputRequested(request, "EMBEDDING");
   const bool want_reply = IsOutputRequested(request, "REPLY");
   const bool want_metrics = IsOutputRequested(request, "METRICS");
+  const bool want_score = IsOutputRequested(request, "SCORE");
+  if (instance.rerank_task || want_score) {
+    const auto contract_error = kinfer::rerank::ScoreRequestError(
+        instance.rerank_task, want_score, want_embedding || want_reply);
+    if (!contract_error.empty())
+      return SendFinal(request, response,
+                       TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, contract_error.c_str()));
+    if (want_metrics)
+      return SendFinal(request, response,
+                       TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG,
+                                             "SCORE cannot be combined with METRICS"));
+    return EnqueueScore(instance, request, response);
+  }
   if (want_embedding && (want_reply || want_metrics))
     return SendFinal(request, response,
                      TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG,
@@ -367,6 +509,8 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceInitialize(
     const bool embedding_output = DeclaresEmbeddingOutput(config);
     if (embedding_task && !embedding_output)
       throw std::invalid_argument("task=embed requires an FP32 EMBEDDING output");
+    const bool rerank_task =
+        kinfer::rerank::ValidateScoreContract(config, kinfer::rerank::IsRerankTask(TaskName(config)));
     static std::once_flag init;
     std::call_once(init, llama_backend_init);
     if (!llama_supports_gpu_offload()) throw std::runtime_error("No GPU offload backend");
@@ -377,11 +521,15 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceInitialize(
     params.n_gpu_layers = -1;
     instance->model.reset(llama_model_load_from_file(file.c_str(), params));
     if (!instance->model) throw std::runtime_error("Could not load " + file.string());
+    instance->rerank_task = rerank_task;
+    if (rerank_task) InitializeRerankContext(*instance, scheduler_config, file);
     if (embedding_output) InitializeEmbeddingContext(*instance, scheduler_config);
-    if (!embedding_task)
+    if (!embedding_task && !rerank_task)
       instance->scheduler = std::make_unique<Scheduler>(instance->model.get(), scheduler_config);
     instance->load_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-    std::string message = embedding_task ? "libllama embedding model: last-token pooling, dimension=" +
+    std::string message = rerank_task ? "libllama rerank model: RANK pooling, context_tokens=" +
+                                            std::to_string(instance->rerank_context_tokens)
+                                      : embedding_task ? "libllama embedding model: last-token pooling, dimension=" +
                                                std::to_string(instance->embedding_dimension) +
                                                " context_tokens=" +
                                                std::to_string(instance->embedding_context_tokens)

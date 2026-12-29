@@ -28,7 +28,7 @@ internal fun Route.installManagementRoutes(
             appendLine("GET  /health for backend status.")
             appendLine("GET  /model/load/stream for model-load progress.")
             appendLine("OpenAI-compatible: /v1/models, /v1/chat/completions, /v1/responses,")
-            appendLine("  /v1/embeddings, /v1/images/generations (no Realtime).")
+            appendLine("  /v1/embeddings, /v1/rerank, /v1/images/generations (no Realtime).")
         }
     }
     get("/health") {

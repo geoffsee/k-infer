@@ -17,6 +17,12 @@ interface OpenAiMediaBackend {
         return embed(texts)
     }
 
+    /** Scores each formatted rerank prompt, returning one probability per prompt in input order. */
+    suspend fun score(
+        prompts: List<String>,
+        inferModelName: String,
+    ): List<Float> = error("Model `$inferModelName` does not provide rerank scoring in this media backend")
+
     suspend fun generateImage(request: OpenAiImageGeneration): ByteArray
 }
 
@@ -42,6 +48,14 @@ internal class LocalMediaBackend(
     ): List<FloatArray> =
         chat.withLocalModel(inferModelName) { selected ->
             selected.service.embedWithMetrics(texts, selected.model, selected.lease).embeddings
+        }
+
+    override suspend fun score(
+        prompts: List<String>,
+        inferModelName: String,
+    ): List<Float> =
+        chat.withLocalModel(inferModelName) { selected ->
+            selected.service.scoreWithMetrics(prompts, selected.model, selected.lease).scores
         }
 
     override suspend fun generateImage(request: OpenAiImageGeneration): ByteArray =

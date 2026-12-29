@@ -107,6 +107,24 @@ class OpenAiCompatModelsTest {
         assertRoundTrip(OpenAiErrorResponse(OpenAiErrorBody("oops", "type", "param", "code")))
     }
 
+    @Test
+    fun rerankWireNamesFollowCohereAndOmitAbsentDocuments() {
+        val json = Json { encodeDefaults = true }
+        val request =
+            json.decodeFromString<OpenAiRerankRequest>(
+                """{"model":"ranker","query":"q","documents":["a","b"],"top_n":1,"return_documents":true,"instruct":"find"}""",
+            )
+        assertEquals(OpenAiRerankRequest("ranker", "q", listOf("a", "b"), 1, true, "find"), request)
+        assertRoundTrip(request)
+        assertRoundTrip(OpenAiRerankRequest(query = "q", documents = listOf("a")))
+        assertRoundTrip(OpenAiRerankResponse("id", model = "ranker"))
+        val plain = json.encodeToString(OpenAiRerankResult(0, 0.5f))
+        assertEquals("""{"index":0,"relevance_score":0.5}""", plain)
+        val withDocument = OpenAiRerankResult(1, 0.25f, OpenAiRerankDocument("b"))
+        assertTrue("\"document\":{\"text\":\"b\"}" in json.encodeToString(withDocument))
+        assertRoundTrip(OpenAiRerankResponse("id", listOf(withDocument), "ranker", OpenAiUsage()))
+    }
+
     private inline fun <reified T> assertRoundTrip(value: T) {
         assertEquals(value, Json.decodeFromString<T>(Json.encodeToString(value)))
     }

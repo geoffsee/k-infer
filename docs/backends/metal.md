@@ -50,6 +50,25 @@ K_INFER_BACKEND=local \
 
 The engine implements dense Llama-style/Qwen3 paths and compatible hidden-state embeddings. Check tensor/quantization requirements before choosing weights.
 
+## Qwen3-Reranker
+
+The dense Qwen3 engine scores Qwen3-Reranker checkpoints from their original Hugging Face files. Place `config.json`, `tokenizer.json`, and the `.safetensors` weights under `1/`, and use the sample config [`kernels/triton-metal-backend/examples/qwen3-reranker-4b/config.pbtxt`](../../kernels/triton-metal-backend/examples/qwen3-reranker-4b/config.pbtxt).
+
+With `task=rerank`, the engine prefills the formatted `PROMPT`, computes the last-token logits the same way generation does, and returns `p(yes)` from the tokenizer's `yes` and `no` tokens in the FP32 `SCORE` output. Loading fails if the tokenizer lacks either token.
+
+The Metal context defaults to 2048 tokens and is capped at 4096 even when `max_seq_len` is larger. The official Qwen3-Reranker example uses 8192 tokens. Longer pairs keep the prefix, instruction, query, and assistant suffix and lose the end of the document. A pair whose instruction and query alone exceed the context is rejected.
+
+To check a rerank model, build the shared rerank tests and run them against a repository:
+
+```bash
+cmake -S kernels/rerank -B build/rerank-test -DTRITON_HOME="$TRITON_HOME"
+cmake --build build/rerank-test
+build/rerank-test/rerank_test
+build/rerank-test/rerank_live_test "$HOME/k-infer-models" "$PWD/build/native/metal-stage/backends" qwen3-reranker-4b
+```
+
+`rerank_test` covers scoring, document-only truncation, the Qwen pre-tokenizer, and the `SCORE` contract. `rerank_live_test` checks that mixed `SCORE` configs are rejected and that the model-card Beijing document scores near 1 while the gravity document scores near 0. The JVM equivalent runs with `K_INFER_TEST_RERANK_REPOSITORY` and `K_INFER_TEST_RERANK_MODEL` set during `./kotlin test -m runtime`, and needs a complete native bundle through `TRITON_RUNTIME_DIR` or `K_INFER_NATIVE_MODE`.
+
 ## Image status
 
 The image path is experimental. It initializes procedural Metal diffusion/decode kernels and checks for checkpoint-file markers, but that does not establish full FLUX.2-klein transformer execution. Do not use its model label or a generated PNG as proof of checkpoint fidelity.

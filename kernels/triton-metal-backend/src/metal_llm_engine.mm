@@ -1,5 +1,7 @@
 #include "metal_llm_engine.h"
 
+#include "../../rerank/rerank.h"
+
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
@@ -1267,6 +1269,32 @@ bool MetalLlmEngine::Initialize(
 bool MetalLlmEngine::GenerateChatReply(
     const std::string& prompt_or_chatml, int32_t max_new_tokens, float temperature,
     std::string* reply, std::string* err, InferenceMetrics* metrics_out) {
+  return RunPrompt(prompt_or_chatml, max_new_tokens, temperature, reply, nullptr, err,
+                   metrics_out);
+}
+
+bool MetalLlmEngine::SupportsScore() const {
+  const int32_t yes = tokenizer_.TokenId("yes");
+  const int32_t no = tokenizer_.TokenId("no");
+  return yes >= 0 && no >= 0 && yes < config_.vocab_size && no < config_.vocab_size;
+}
+
+bool MetalLlmEngine::Score(
+    const std::string& prompt, float* score, std::string* err, InferenceMetrics* metrics_out) {
+  if (!score) {
+    if (err) *err = "score output pointer is null";
+    return false;
+  }
+  if (!SupportsScore()) {
+    if (err) *err = "Tokenizer has no yes/no tokens for rerank scoring";
+    return false;
+  }
+  return RunPrompt(prompt, 0, 1.0f, nullptr, score, err, metrics_out);
+}
+
+bool MetalLlmEngine::RunPrompt(
+    const std::string& prompt_or_chatml, int32_t max_new_tokens, float temperature,
+    std::string* reply, float* score, std::string* err, InferenceMetrics* metrics_out) {
   std::lock_guard<std::mutex> lock(infer_mu_);
 
   @autoreleasepool {
@@ -1276,7 +1304,9 @@ bool MetalLlmEngine::GenerateChatReply(
     // 1. Format chat template & tokenize
     auto t_tok0 = Clock::now();
     std::string formatted;
-    if (prompt_or_chatml.rfind("RAW:", 0) == 0) {
+    if (score != nullptr) {
+      formatted = prompt_or_chatml;
+    } else if (prompt_or_chatml.rfind("RAW:", 0) == 0) {
       formatted = prompt_or_chatml.substr(4);
     } else if (prompt_or_chatml.find("<|im_start|>") != std::string::npos ||
                prompt_or_chatml.find("<|begin_of_text|>") != std::string::npos ||
@@ -1300,18 +1330,30 @@ bool MetalLlmEngine::GenerateChatReply(
           prompt_or_chatml + "<|im_end|>\n<|im_start|>assistant\n";
     }
 
-    std::vector<int32_t> prompt_tokens = tokenizer_.Encode(formatted);
-    if (prompt_tokens.empty()) {
-      if (err) *err = "Tokenizer produced 0 tokens for prompt";
-      return false;
-    }
+    std::vector<int32_t> prompt_tokens;
+    if (score != nullptr) {
+      try {
+        prompt_tokens = kinfer::rerank::TokenizePrompt(
+            formatted, static_cast<size_t>(std::max(1, config_.max_seq_len)),
+            [&](const std::string& text) { return tokenizer_.Encode(text); });
+      } catch (const std::exception& ex) {
+        if (err) *err = ex.what();
+        return false;
+      }
+    } else {
+      prompt_tokens = tokenizer_.Encode(formatted);
+      if (prompt_tokens.empty()) {
+        if (err) *err = "Tokenizer produced 0 tokens for prompt";
+        return false;
+      }
 
-    if (max_new_tokens <= 0) max_new_tokens = 128;
-    int32_t max_prompt = std::max(1, config_.max_seq_len - max_new_tokens - 4);
-    if (static_cast<int32_t>(prompt_tokens.size()) > max_prompt) {
-      prompt_tokens.erase(
-          prompt_tokens.begin(),
-          prompt_tokens.end() - static_cast<ptrdiff_t>(max_prompt));
+      if (max_new_tokens <= 0) max_new_tokens = 128;
+      int32_t max_prompt = std::max(1, config_.max_seq_len - max_new_tokens - 4);
+      if (static_cast<int32_t>(prompt_tokens.size()) > max_prompt) {
+        prompt_tokens.erase(
+            prompt_tokens.begin(),
+            prompt_tokens.end() - static_cast<ptrdiff_t>(max_prompt));
+      }
     }
     auto t_tok1 = Clock::now();
     metrics.prompt_tokens = static_cast<int32_t>(prompt_tokens.size());
@@ -1622,6 +1664,24 @@ bool MetalLlmEngine::GenerateChatReply(
     }
     auto t_prefill1 = Clock::now();
     metrics.prefill_gpu_ms = ElapsedMs(t_prefill0, t_prefill1);
+
+    if (score != nullptr) {
+      const float* logits = static_cast<const float*>([impl_->buf_logits contents]);
+      try {
+        *score = kinfer::rerank::RelevanceScore(
+            logits[tokenizer_.TokenId("yes")], logits[tokenizer_.TokenId("no")]);
+      } catch (const std::exception& ex) {
+        if (err) *err = ex.what();
+        return false;
+      }
+      metrics.total_ms = ElapsedMs(t_total_start, Clock::now());
+      if (metrics.prefill_gpu_ms > 0.0) {
+        metrics.input_tokens_per_sec =
+            static_cast<double>(metrics.prompt_tokens) / (metrics.prefill_gpu_ms / 1000.0);
+      }
+      if (metrics_out) *metrics_out = metrics;
+      return true;
+    }
 
     std::mt19937 rng(42);
     std::vector<int32_t> generated;

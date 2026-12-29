@@ -8,6 +8,8 @@ Checkpoint compatibility depends on architecture, tensor layout, and quantizatio
 | --- | --- | --- |
 | Metal | Llama-style dense decoder, dense Qwen3 | Expected Hugging Face-style tensors; BF16/F16 or MLX packed 4/8-bit weights, group size 64 |
 | Metal | Local hidden-state embeddings | Requires the supported LLM engine and an `EMBEDDING` output |
+| Metal | Qwen3-Reranker scoring | Original dense Qwen3-Reranker safetensors with `task=rerank` and a `SCORE` output |
+| libllama | Qwen3-Reranker scoring | GGUF converted by the pinned llama.cpp converter with its `yes`/`no` classifier head |
 | Metal | Experimental image task | Procedural Metal image path with FLUX.2-klein labeling; not full validated checkpoint execution |
 | CUDA | `lfm2_moe` chat and embeddings | BF16 or ModelOpt NVFP4 layout; supported hybrid short-convolution/GQA/MoE geometry |
 
@@ -63,9 +65,30 @@ Triton `TYPE_STRING` maps to the runtime's BYTES tensor encoding. Scalar control
 
 ## Other tasks
 
-The `task` parameter controls capability discovery: `embed`/`embedding`/`embeddings` map to `embed`; `image`/`images`/`diffusion` map to `image`; other or missing values default to chat.
+The `task` parameter controls capability discovery: `embed`/`embedding`/`embeddings` map to `embed`; `rerank`/`reranker`/`reranking` map to `rerank`; `image`/`images`/`diffusion` map to `image`; other or missing values default to chat.
 
 Embedding configs must declare FP32 `EMBEDDING` output compatible with the engine's hidden size and input batch shape. Use the actual checkpoint dimension, not an assumed universal dimension. Image tasks require the Metal image tensor contract; CUDA rejects `task=image`.
+
+## Rerank config
+
+Qwen3-Reranker checkpoints are causal language models. k-infer formats the official judge prompt for each query/document pair, prefills it, and returns `p(yes) = softmax([logit(no), logit(yes)])[yes]`. A rerank model declares only a `PROMPT` input and an FP32 `SCORE` output with dims `[1]`. The backends reject a config that combines `SCORE` with `EMBEDDING`, `REPLY`, or `IMAGE`, and `SCORE` requires `task=rerank`.
+
+```protobuf
+name: "qwen3-reranker-4b"
+backend: "metal"
+max_batch_size: 0
+input [
+  { name: "PROMPT" data_type: TYPE_STRING dims: [ 1 ] }
+]
+output [
+  { name: "SCORE" data_type: TYPE_FP32 dims: [ 1 ] }
+]
+instance_group [ { count: 1 kind: KIND_CPU } ]
+parameters { key: "task" value: { string_value: "rerank" } }
+parameters { key: "max_seq_len" value: { string_value: "4096" } }
+```
+
+`PROMPT` carries the already formatted pair; the HTTP adapter builds it from `query`, `documents`, and `instruct`. See the [Metal rerank notes](backends/metal.md#qwen3-reranker) and the [libllama GGUF setup](backends/cuda.md#qwen3-reranker-4b-gguf).
 
 ## Reasoning budgets
 

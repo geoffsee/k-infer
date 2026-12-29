@@ -12,6 +12,7 @@ Base URL: `http://localhost:8080`. The server accepts JSON and does not enforce 
 | POST | `/v1/responses` | Text input and optional SSE transport |
 | GET | `/v1/responses/{id}` | In-memory response lookup; 404 if missing |
 | POST | `/v1/embeddings` | Local embedding output when available |
+| POST | `/v1/rerank` | Local Cohere/Jina-style document reranking when available |
 | POST | `/v1/images/generations` | Experimental Metal image output |
 
 Realtime, tools/function calling, audio, file uploads, image edits, and complete multimodal chat support are not implemented.
@@ -62,6 +63,24 @@ Requires a loaded local service and a compatible `EMBEDDING` output. Returns flo
 
 The request's `model` selects a local embedding model, including a versioned model from the configured model store. When omitted, the API prefers a discovered embedding model, then the configured default. Unavailable or failed local embeddings return 501.
 
+## Rerank
+
+```bash
+curl -fsS http://localhost:8080/v1/rerank \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-reranker-4b","query":"What is the capital of China?","documents":["Gravity attracts two bodies towards each other.","The capital of China is Beijing."],"top_n":1,"return_documents":true}'
+```
+
+Requires a local model configured with `task=rerank` and an FP32 `SCORE` output. The request takes a nonblank `query` and a nonempty `documents` array of strings. The response has `id`, `results`, `model`, and `usage`. Each result has the document's original `index` and a `relevance_score` between 0 and 1, sorted from most to least relevant. Ties keep input order.
+
+- `top_n` limits the number of returned results. It must be positive; larger values than the document count return every result.
+- `return_documents: true` adds `"document":{"text":"..."}` to each result.
+- `instruct` replaces the default Qwen3 instruction, `Given a web search query, retrieve relevant passages that answer the query`.
+
+k-infer wraps each query/document pair in the official Qwen3-Reranker prompt and scores the probability of `yes` over `no`. Documents are scored one at a time. When a pair exceeds the model's context, only the end of the document is truncated. `usage` is a character estimate of the formatted prompts. The TEI `texts` request shape is not supported.
+
+When `model` is omitted, the API prefers a discovered rerank model, then the configured default. Unavailable or failed reranking returns 501 with code `rerank_unavailable`.
+
 ## Images
 
 ```bash
@@ -108,6 +127,6 @@ Each field is optional. The token limit must be a positive integer and temperatu
 
 The app chat routes retain at most 12 history entries per session. Chat Completions are stateless; callers provide history. JSON-line streams use `application/json` in the current server.
 
-`/v1` errors generally use `{"error":{"message":"...","type":"invalid_request_error"}}`, with optional `param`/`code`. Request failures commonly return 400; model/response lookups return 404; unavailable embedding/image operations return 501. Errors after streaming headers are sent need not behave like ordinary JSON errors.
+`/v1` errors generally use `{"error":{"message":"...","type":"invalid_request_error"}}`, with optional `param`/`code`. Request failures commonly return 400; model/response lookups return 404; unavailable embedding/rerank/image operations return 501. Errors after streaming headers are sent need not behave like ordinary JSON errors.
 
 Source of truth: [routes](../server/src/Application.kt), [wire models](../core/src/OpenAiCompatModels.kt), and [API adapter](../runtime/src/openai/OpenAiCompatService.kt). Read [security](../SECURITY.md) before exposing management routes.

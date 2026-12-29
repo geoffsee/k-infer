@@ -93,6 +93,11 @@ data class TritonEmbedResult(
     val jniRoundTripMs: Double,
 )
 
+internal data class TritonScoreResult(
+    val scores: List<Float>,
+    val jniRoundTripMs: Double,
+)
+
 data class TritonImageResult(
     val pngBytes: ByteArray,
     val metricsJson: String?,
@@ -219,6 +224,7 @@ class TritonMetalService(
     /** Output contracts declared by the loaded Triton model, used to select startup warmups. */
     val supportsEmbeddings: Boolean get() = primaryModel.supportsEmbeddings
     val supportsChatGeneration: Boolean get() = primaryModel.supportsChatGeneration
+    internal val supportsRerank: Boolean get() = primaryModel.supportsRerank
     internal val supportsImages: Boolean get() = primaryModel.supportsImages
 
     init {
@@ -472,6 +478,35 @@ class TritonMetalService(
                 totalMs += tritonElapsedMs(started)
             }
             TritonEmbedResult(embeddings = embeddings, jniRoundTripMs = totalMs)
+        }
+
+    internal suspend fun score(prompts: List<String>): List<Float> =
+        withPrimaryModel { scoreWithMetrics(prompts, it.model, it.lease).scores }
+
+    internal suspend fun scoreWithMetrics(
+        prompts: List<String>,
+        target: TritonModel,
+        lease: LeaseGate.Lease?,
+    ): TritonScoreResult =
+        leases.infer(lease) {
+            check(target.supportsRerank) { "Model `${target.ref}` does not provide SCORE output" }
+            require(prompts.isNotEmpty()) { "score prompts must not be empty" }
+            val scores = ArrayList<Float>(prompts.size)
+            var totalMs = 0.0
+            for (prompt in prompts) {
+                val started = System.nanoTime()
+                val outputs =
+                    dispatcher.infer(server, allocator, target.nativeName, "(score)", TRITON_GENERATE_TIMEOUT_SECONDS) { request ->
+                        addString(request, "PROMPT", prompt, label = "PROMPT/score")
+                        checkTriton(
+                            TRITONSERVER_InferenceRequestAddRequestedOutput(request, "SCORE"),
+                            "AddRequestedOutput(SCORE)",
+                        )
+                    }
+                scores += outputs.score()
+                totalMs += tritonElapsedMs(started)
+            }
+            TritonScoreResult(scores = scores, jniRoundTripMs = totalMs)
         }
 
     // The image inputs mirror the backend's IMAGE tensor contract and the OpenAI-compatible

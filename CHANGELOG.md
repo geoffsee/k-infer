@@ -10,6 +10,7 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Added
 
+- Qwen3-Reranker support through `POST /v1/rerank`, with a `task=rerank` `SCORE` output on the Metal (safetensors) and libllama (GGUF) backends. See [rerank](docs/api.md#rerank).
 - Desktop menu bar / tray control plane: live server, model and gateway-join status, notifications, server start/stop/restart, gateway pause/resume/reconnect, close-to-tray and a single-instance lock.
 - `GET /gateway/status` and a same-machine-only `POST /gateway/control` for the co-hosted gateway join client.
 - Local `jpackage` Toolchain plugin and `./scripts/package-desktop.sh --app|--dmg` for a standalone macOS `k-infer.app` that bundles the server. When the server exits during startup, the app shows the reason from its output.
@@ -41,6 +42,7 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Fixed
 
+- The shared Metal/CUDA BPE tokenizer now keeps a leading punctuation character with the following word, such as `<Document`, for tokenizers that use the Qwen/Llama-3 pre-tokenizer pattern.
 - Gateway join: retry WebSocket handshake timeouts, refuse redirect following outside `LOCAL_BASE`, normalize a `/join`-suffixed `GATEWAY_URL`, reject malformed upstream timeouts, avoid echoing CLI secrets, strip hop-by-hop headers, and isolate embedded join tests from `.env.join`.
 
 - Route named local chat, embedding, and image requests to the requested model and version. Serve additional models from the local repository and verified model-store cache on demand through the same in-process Triton server.
