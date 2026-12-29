@@ -6,6 +6,7 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.post
 import org.gsio.kkt.OpenAiEmbeddingsRequest
 import org.gsio.kkt.OpenAiImagesRequest
+import org.gsio.kkt.OpenAiRerankRequest
 import org.gsio.kkt.runtime.OpenAiCompatService
 
 internal fun Route.installEmbeddingAndImageRoutes(openAi: OpenAiCompatService) {
@@ -13,6 +14,12 @@ internal fun Route.installEmbeddingAndImageRoutes(openAi: OpenAiCompatService) {
         call.respondOpenAiErrors("embeddings failed") {
             val request = call.receive<OpenAiEmbeddingsRequest>()
             call.respond(openAi.embeddings(request))
+        }
+    }
+    post("/rerank") {
+        call.respondOpenAiErrors("rerank failed") {
+            val request = call.receive<OpenAiRerankRequest>()
+            call.respond(openAi.rerank(request))
         }
     }
     post("/images/generations") {

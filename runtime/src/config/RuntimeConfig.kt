@@ -144,6 +144,7 @@ class RuntimeConfig
                         ).find(text)
                 when (taskMatch?.groupValues?.getOrNull(1)?.lowercase()) {
                     "embed", "embedding", "embeddings" -> "embed"
+                    "rerank", "reranker", "reranking" -> "rerank"
                     "image", "images", "diffusion" -> "image"
                     else -> "chat"
                 }

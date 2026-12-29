@@ -95,6 +95,7 @@ internal class MetalLoadOperation(
         )
         return try {
             runBlocking {
+                if (created.supportsRerank) created.score(listOf(Qwen3Rerank.composePrompt("warmup", "warmup")))
                 if (created.supportsEmbeddings) created.embed(listOf("warmup"))
                 if (created.supportsChatGeneration) {
                     created.generateWithMetrics(
@@ -107,8 +108,15 @@ internal class MetalLoadOperation(
                 if (created.supportsImages) {
                     created.generateImage("warmup", width = IMAGE_WARMUP_SIZE, height = IMAGE_WARMUP_SIZE, steps = 1)
                 }
-                check(created.supportsEmbeddings || created.supportsChatGeneration || created.supportsImages) {
-                    "Model config declares no supported inference output (EMBEDDING, REPLY, or IMAGE)"
+                check(
+                    listOf(
+                        created.supportsRerank,
+                        created.supportsEmbeddings,
+                        created.supportsChatGeneration,
+                        created.supportsImages,
+                    ).any { it },
+                ) {
+                    "Model config declares no supported inference output (EMBEDDING, SCORE, REPLY, or IMAGE)"
                 }
             }
             true

@@ -1,5 +1,7 @@
 package org.gsio.kkt
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -18,7 +20,7 @@ data class OpenAiModel(
     val `object`: String = "model",
     val created: Long = 0L,
     @SerialName("owned_by") val ownedBy: String = "k-infer",
-    /** Materialized capabilities: chat, embed, image. Bucket entries: unknown (packaged) or snapshot (raw). */
+    /** Materialized capabilities: chat, embed, rerank, image. Bucket entries: unknown (packaged) or snapshot (raw). */
     val capability: String = "chat",
 )
 
@@ -173,6 +175,40 @@ data class OpenAiEmbeddingData(
     val `object`: String = "embedding",
     val embedding: List<Float>,
     val index: Int,
+)
+
+// --- Rerank (Cohere/Jina shape) ---
+
+@Serializable
+data class OpenAiRerankRequest(
+    val model: String? = null,
+    val query: String,
+    val documents: List<String>,
+    @SerialName("top_n") val topN: Int? = null,
+    @SerialName("return_documents") val returnDocuments: Boolean = false,
+    /** Task instruction for the reranker; the Qwen3 web-search default applies when absent. */
+    val instruct: String? = null,
+)
+
+@Serializable
+data class OpenAiRerankResponse(
+    val id: String,
+    val results: List<OpenAiRerankResult> = emptyList(),
+    val model: String,
+    val usage: OpenAiUsage? = null,
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class OpenAiRerankResult(
+    val index: Int,
+    @SerialName("relevance_score") val relevanceScore: Float,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val document: OpenAiRerankDocument? = null,
+)
+
+@Serializable
+data class OpenAiRerankDocument(
+    val text: String,
 )
 
 // --- Images ---

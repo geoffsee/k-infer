@@ -70,6 +70,8 @@ class RuntimeConfigTest {
             assertEquals(listOf("a", "b", "c", "d"), config.availableModels())
             cases.forEach { (name, task) -> assertEquals(task, config.modelCapability(name)) }
             assertEquals("embed", config.modelCapability("d"))
+            Files.writeString(alternate.resolve("config.pbtxt"), """parameters { key: "task" value: { string_value: "rerank" } }""")
+            assertEquals("rerank", config.modelCapability("d"))
             assertEquals("chat", config.modelCapability("missing"))
             Files.writeString(alternate.resolve("config.pbtxt"), "not a task parameter")
             assertEquals("chat", config.modelCapability("d"))

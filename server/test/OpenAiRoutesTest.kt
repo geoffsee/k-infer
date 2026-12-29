@@ -46,6 +46,7 @@ class OpenAiRoutesTest {
                     "/v1/chat/completions" to """{"messages":[{"role":"user","content":[]}]}""",
                     "/v1/responses" to """{"stream":"yes"}""",
                     "/v1/embeddings" to "{}",
+                    "/v1/rerank" to """{"query":"q"}""",
                     "/v1/images/generations" to "{}",
                 )
             for ((path, body) in cases) {
@@ -85,6 +86,7 @@ class OpenAiRoutesTest {
             val cases =
                 mapOf(
                     "/v1/embeddings" to """{"model":"../bad","input":"hello"}""",
+                    "/v1/rerank" to """{"model":"../bad","query":"q","documents":["d"]}""",
                     "/v1/images/generations" to """{"model":"image@","prompt":"hello"}""",
                 )
             for ((path, body) in cases) {
@@ -125,6 +127,7 @@ class OpenAiRoutesTest {
             application { module(echoRuntime()) }
             for ((path, body) in mapOf(
                 "/v1/embeddings" to """{"input":[]}""",
+                "/v1/rerank" to """{"query":"q","documents":[]}""",
                 "/v1/images/generations" to """{"prompt":" "}""",
             )) {
                 val response =
@@ -174,6 +177,8 @@ class OpenAiRoutesTest {
             val cases =
                 mapOf(
                     "/v1/embeddings" to """{"input":[1,2,3],"dimensions":5,"encoding_format":"base64"}""",
+                    "/v1/rerank" to """{"query":"q","documents":["d"],"top_n":1,"return_documents":true,"instruct":"find"}""",
+                    "/ai/v1/rerank" to """{"query":"q","documents":["d"]}""",
                     "/v1/images/generations" to """{"prompt":"cube","n":2,"size":"invalid","response_format":"url"}""",
                 )
             for ((path, body) in cases) {
@@ -246,6 +251,7 @@ class OpenAiRoutesTest {
                 "/v1/chat/completions",
                 "/v1/responses",
                 "/v1/embeddings",
+                "/v1/rerank",
                 "/v1/images/generations",
             )
     }

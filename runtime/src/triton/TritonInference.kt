@@ -127,6 +127,12 @@ internal class TritonOutputs(
     fun text(name: String): String? = raw[name]?.let(::decodeStringTensor)
 
     fun floats(name: String): FloatArray? = raw[name]?.let(::decodeFp32Tensor)
+
+    fun score(): Float {
+        val values = floats("SCORE") ?: error("SCORE output missing from rerank response")
+        check(values.size == 1) { "SCORE output must contain one value, received ${values.size}" }
+        return values[0]
+    }
 }
 
 /**

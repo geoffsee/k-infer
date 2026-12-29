@@ -121,8 +121,11 @@ bool BpeTokenizer::Load(
   }
 
   max_digit_group_ = 1;
+  any_letter_prefix_ = false;
   if (root.contains("pre_tokenizer")) {
     std::string pt_dump = root["pre_tokenizer"].dump();
+    any_letter_prefix_ =
+        pt_dump.find(R"([^\\r\\n\\p{L}\\p{N}]?\\p{L}+)") != std::string::npos;
     if (pt_dump.find("{1,3}") != std::string::npos) {
       max_digit_group_ = 3;
     }
@@ -261,6 +264,22 @@ std::vector<std::string> BpeTokenizer::PreTokenize(const std::string& text) cons
           i += 3;
           continue;
         }
+      }
+    }
+
+    if (any_letter_prefix_ && c < 128 && !is_newline(c) && !is_ascii_letter(c) &&
+        !is_ascii_digit(c) && i + 1 < n) {
+      unsigned char next = static_cast<unsigned char>(text[i + 1]);
+      if (is_ascii_letter(next) || next >= 128) {
+        size_t start = i;
+        i += 1;
+        while (i < n) {
+          unsigned char ch = static_cast<unsigned char>(text[i]);
+          if (!is_ascii_letter(ch) && ch < 128) break;
+          ++i;
+        }
+        chunks.push_back(text.substr(start, i - start));
+        continue;
       }
     }
 

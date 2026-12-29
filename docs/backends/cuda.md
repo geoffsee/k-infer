@@ -58,7 +58,7 @@ Use the actual model ID. `K_INFER_BACKEND=cuda` is not an accepted preference; `
 
 No Kotlin/JNI transport change is needed when switching between installed Metal and CUDA models. Legacy class names and health labels may still say Metal on Linux.
 
-The first-party CUDA engine supports LFM2 MoE chat and embeddings. GGUF chat and embedding tasks use the separately configured `libllama` backend. Image tasks return unsupported. For reasoning checkpoints, allow enough output tokens to reach the visible answer.
+The first-party CUDA engine supports LFM2 MoE chat and embeddings. GGUF chat, embedding, and rerank tasks use the separately configured `libllama` backend. Image tasks return unsupported. For reasoning checkpoints, allow enough output tokens to reach the visible answer.
 
 See [benchmarks](../benchmarks.md) and [troubleshooting](../troubleshooting.md).
 
@@ -86,6 +86,22 @@ Pass the text after this prefix as part of the same input string. The backend us
 A model can declare both chat and embedding outputs, but each Triton request must select one path: `EMBEDDING`, or `REPLY` and/or `METRICS`. Selecting `EMBEDDING` together with either chat output returns `INVALID_ARG`, not a partial successful response. On dual-output models, explicitly select outputs; omitting the output selection requests all declared outputs and is therefore rejected.
 
 To run the native output-contract regression, configure the backend build with `-DLIBLLAMA_BUILD_OUTPUT_TEST=ON`, build it, and run `libllama_output_test MODEL_REPO BACKEND_DIR DUAL_MODEL_NAME`. Supply a GGUF chat-capable model whose config declares `REPLY`, `METRICS`, and `EMBEDDING`, a `PROMPT` input, and an optional `MAX_TOKENS` input. The test uses embedded Triton (no listening port), checks mixed-output rejection and separate inference paths, and verifies one final response and request release per case.
+
+## Qwen3-Reranker-4B GGUF
+
+The first-party CUDA engine does not run Qwen3, so Qwen3-Reranker on Linux uses the `libllama` backend. Convert `Qwen/Qwen3-Reranker-4B` with the pinned llama.cpp `convert_hf_to_gguf.py`. The converter recognizes the reranker from its `README.md` or a directory name containing `qwen3-reranker`, so keep one of those. It writes `cls.output.weight` from the `yes` and `no` rows of the output head, sets `pooling_type=RANK`, and labels the classes `["yes", "no"]`.
+
+```bash
+python convert_hf_to_gguf.py Qwen3-Reranker-4B --outtype f16 --outfile qwen3-reranker-4b/1/model.gguf
+```
+
+Use the sample config [`kernels/triton-libllama-backend/examples/qwen3-reranker-4b/config.pbtxt`](../../kernels/triton-libllama-backend/examples/qwen3-reranker-4b/config.pbtxt), which declares `task=rerank`, a `PROMPT` input, and an FP32 `SCORE` output. Loading fails when the GGUF is not Qwen3 or lacks the RANK pooling type, the `cls.output.weight` head, or the `yes`/`no` labels. Community GGUFs converted as plain chat models fail this check.
+
+The backend creates a separate context with embeddings enabled and `LLAMA_POOLING_TYPE_RANK`. llama.cpp softmaxes the two-class Qwen3 head, and `SCORE` is the first class, `p(yes)`, without normalization. `max_sequence_tokens` sets the rerank context, and `batch_tokens` sets the prefill chunk size. Requests for one rerank model run one at a time.
+
+k-infer formats the prompt itself, so custom `instruct` values work; the template stored in the GGUF is not used. Prompts longer than `max_sequence_tokens` lose only the end of the document. `SCORE` cannot be combined with `EMBEDDING`, `REPLY`, or `METRICS`. Embedding models keep their last-token pooling and L2 normalization.
+
+The shared [rerank tests](metal.md#qwen3-reranker) also run against the libllama backend.
 
 ## Concurrent libllama requests
 

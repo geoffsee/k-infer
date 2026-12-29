@@ -32,6 +32,7 @@ internal class TritonModel(
     private val outputs = modelOutputNames(config)
     val supportsChatGeneration = outputs == null || "REPLY" in outputs
     val supportsEmbeddings = outputs?.contains("EMBEDDING") == true
+    val supportsRerank = outputs?.contains("SCORE") == true
     val supportsImages = outputs?.contains("IMAGE") == true
     val concurrentGeneration = schedulesConcurrently(config)
     val embeddingInput: String = embeddingInputName(config)

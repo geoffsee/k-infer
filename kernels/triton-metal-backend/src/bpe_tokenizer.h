@@ -57,6 +57,8 @@ class BpeTokenizer {
   int32_t im_start_id_ = -1;
   int32_t im_end_id_ = -1;
   int32_t max_digit_group_ = 1;
+  // `[^\r\n\p{L}\p{N}]?\p{L}+`: any single non-letter may prefix a word, e.g. "<Document".
+  bool any_letter_prefix_ = false;
 };
 
 }  // namespace triton::backend::metal

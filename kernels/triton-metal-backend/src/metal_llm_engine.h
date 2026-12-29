@@ -88,12 +88,29 @@ class MetalLlmEngine {
       const std::string& text, std::vector<float>* embedding, std::string* err,
       InferenceMetrics* metrics = nullptr);
 
+  /**
+   * Prefills a formatted Qwen3 rerank prompt and returns p(yes) from the last-token
+   * `yes`/`no` logits. Only the document is truncated to fit the context.
+   */
+  bool Score(
+      const std::string& prompt, float* score, std::string* err,
+      InferenceMetrics* metrics = nullptr);
+
+  /** True when the tokenizer and vocabulary contain the `yes` and `no` tokens. */
+  bool SupportsScore() const;
+
   std::string device_name() const;
   const LlamaConfig& config() const { return config_; }
   const LoadMetrics& load_metrics() const { return load_metrics_; }
   void set_triton_model_init_ms(double ms) { load_metrics_.triton_model_init_ms = ms; }
 
  private:
+  // Shared prefill path; a non-null score stops after the last-token logits.
+  bool RunPrompt(
+      const std::string& prompt_or_chatml, int32_t max_new_tokens,
+      float temperature, std::string* reply, float* score, std::string* err,
+      InferenceMetrics* metrics);
+
   struct Impl;
   std::unique_ptr<Impl> impl_;
   LlamaConfig config_;

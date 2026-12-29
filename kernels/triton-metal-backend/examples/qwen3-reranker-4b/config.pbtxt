@@ -1,0 +1,12 @@
+name: "qwen3-reranker-4b"
+backend: "metal"
+max_batch_size: 0
+input [
+  { name: "PROMPT" data_type: TYPE_STRING dims: [ 1 ] }
+]
+output [
+  { name: "SCORE" data_type: TYPE_FP32 dims: [ 1 ] }
+]
+instance_group [ { count: 1 kind: KIND_CPU } ]
+parameters { key: "task" value: { string_value: "rerank" } }
+parameters { key: "max_seq_len" value: { string_value: "4096" } }

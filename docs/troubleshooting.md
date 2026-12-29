@@ -61,7 +61,7 @@ Cancellation is not a guarantee that an in-flight native operation is immediatel
 | Empty or incomplete visible answer | Increase a reasoning model's budget from 32 toward 128 or more, then verify the answer |
 | Requested chat model does not change output | `/v1` chat `model` is not a load selector; change the selected model through `/settings` |
 | SSE content arrives all at once | Current streams chunk completed text, not native generation tokens |
-| Embeddings/images return 501 | Check local service readiness, task capability, and output declarations; CUDA images are unsupported |
+| Embeddings/rerank/images return 501 | Check local service readiness, task capability, and output declarations; CUDA images are unsupported |
 | Image looks procedural | Metal image generation is experimental, not full validated FLUX inference |
 | Explicit cloud preference returns echo | Check the matching key-presence boolean in `/health` |
 | Previous response ID missing after restart | Responses are stored only in process memory |

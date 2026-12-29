@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "../../rerank/rerank.h"
 #include "metal_diffusion_engine.h"
 #include "metal_llm_engine.h"
 #include "triton/core/tritonbackend.h"
@@ -24,7 +25,7 @@ using Clock = std::chrono::steady_clock;
     }                                \
   } while (false)
 
-enum class TaskKind { Chat, Embed, Image };
+enum class TaskKind { Chat, Embed, Rerank, Image };
 
 struct ModelState {
   std::string name;
@@ -302,6 +303,7 @@ TaskKind ParseTask(const nlohmann::json& params) {
   std::string task = params["task"]["string_value"].get<std::string>();
   for (char& c : task) c = static_cast<char>(::tolower(c));
   if (task == "embed" || task == "embedding" || task == "embeddings") return TaskKind::Embed;
+  if (kinfer::rerank::IsRerankTask(task)) return TaskKind::Rerank;
   if (task == "image" || task == "images" || task == "diffusion") return TaskKind::Image;
   return TaskKind::Chat;
 }
@@ -363,8 +365,9 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInitialize(
   state->version = version;
   state->version_dir = std::string(clocation) + "/" + std::to_string(version);
 
+  nlohmann::json cfg_json;
   try {
-    auto cfg_json = nlohmann::json::parse(cfg_str);
+    cfg_json = nlohmann::json::parse(cfg_str);
     if (cfg_json.contains("parameters") && cfg_json["parameters"].is_object()) {
       const auto& params = cfg_json["parameters"];
       state->task = ParseTask(params);
@@ -401,6 +404,14 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInitialize(
   } catch (...) {
   }
 
+  if (cfg_json.is_object()) {
+    try {
+      kinfer::rerank::ValidateScoreContract(cfg_json, state->task == TaskKind::Rerank);
+    } catch (const std::exception& ex) {
+      return TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, ex.what());
+    }
+  }
+
   std::string init_err;
   if (state->task == TaskKind::Image) {
     state->diffusion = std::make_shared<triton::backend::metal::MetalDiffusionEngine>();
@@ -419,10 +430,20 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInitialize(
     double total_model_init_ms =
         std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     state->llm->set_triton_model_init_ms(total_model_init_ms);
+    if (state->task == TaskKind::Rerank && !state->llm->SupportsScore()) {
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_INVALID_ARG,
+          ("Rerank model '" + state->name + "' has no yes/no tokenizer tokens").c_str());
+    }
   }
 
-  std::string task_label =
-      state->task == TaskKind::Embed ? "embed" : (state->task == TaskKind::Image ? "image" : "chat");
+  std::string task_label = "chat";
+  switch (state->task) {
+    case TaskKind::Chat: break;
+    case TaskKind::Embed: task_label = "embed"; break;
+    case TaskKind::Rerank: task_label = "rerank"; break;
+    case TaskKind::Image: task_label = "image"; break;
+  }
   std::string device = state->task == TaskKind::Image ? state->diffusion->device_name()
                                                       : state->llm->device_name();
   std::string msg = "Metal backend loaded model '" + state->name + "' v" +
@@ -506,6 +527,43 @@ TRITONBACKEND_ISPEC TRITONSERVER_Error* TRITONBACKEND_ModelInstanceExecute(
       TRITONSERVER_ErrorDelete(
           TRITONBACKEND_RequestRelease(request, TRITONSERVER_REQUEST_RELEASE_ALL));
     };
+
+    const bool rerank_task = inst_state->task == TaskKind::Rerank;
+    const bool want_score = IsOutputRequested(request, "SCORE");
+    if (rerank_task || want_score) {
+      const std::string contract_err = kinfer::rerank::ScoreRequestError(
+          rerank_task, want_score,
+          IsOutputRequested(request, "EMBEDDING") || IsOutputRequested(request, "REPLY") ||
+              IsOutputRequested(request, "IMAGE"));
+      if (!contract_err.empty()) {
+        fail(TRITONSERVER_ERROR_INVALID_ARG, contract_err);
+        continue;
+      }
+      std::string prompt;
+      std::string read_err;
+      if (!ReadTritonStringInput(request, "PROMPT", &prompt, &read_err)) {
+        fail(TRITONSERVER_ERROR_INVALID_ARG, "Missing or invalid PROMPT input: " + read_err);
+        continue;
+      }
+      float score = 0.0f;
+      std::string score_err;
+      triton::backend::metal::InferenceMetrics inf_metrics{};
+      if (!inst_state->llm->Score(prompt, &score, &score_err, &inf_metrics)) {
+        fail(TRITONSERVER_ERROR_INVALID_ARG, score_err);
+        continue;
+      }
+      TRITONSERVER_Error* out_err = WriteTritonFp32Vector(response, "SCORE", {score});
+      if (out_err == nullptr && IsOutputRequested(request, "METRICS")) {
+        out_err = WriteTritonBytesOutput(
+            response, "METRICS", BuildMetricsJson(*inst_state->llm, inf_metrics));
+      }
+      TRITONSERVER_ErrorDelete(
+          TRITONBACKEND_ResponseSend(response, TRITONSERVER_RESPONSE_COMPLETE_FINAL, out_err));
+      if (out_err != nullptr) TRITONSERVER_ErrorDelete(out_err);
+      TRITONSERVER_ErrorDelete(
+          TRITONBACKEND_RequestRelease(request, TRITONSERVER_REQUEST_RELEASE_ALL));
+      continue;
+    }
 
     const bool want_embed = inst_state->task == TaskKind::Embed ||
                             IsOutputRequested(request, "EMBEDDING");
