@@ -77,7 +77,7 @@ Requires a local model configured with `task=rerank` and an FP32 `SCORE` output.
 - `return_documents: true` adds `"document":{"text":"..."}` to each result.
 - `instruct` replaces the default Qwen3 instruction, `Given a web search query, retrieve relevant passages that answer the query`.
 
-k-infer wraps each query/document pair in the official Qwen3-Reranker prompt and scores the probability of `yes` over `no`. Documents are scored one at a time. When a pair exceeds the model's context, only the end of the document is truncated. `usage` is a character estimate of the formatted prompts. The TEI `texts` request shape is not supported.
+k-infer wraps each query/document pair in the official Qwen3-Reranker prompt and scores the probability of `yes` over `no`. Documents are scored one at a time. When a pair exceeds the model's context, only the end of the document is truncated. An oversized pair that contains a second `\n<Document>: ` line is rejected because the document boundary is ambiguous. `usage` is a character estimate of the formatted prompts. The TEI `texts` request shape is not supported.
 
 When `model` is omitted, the API prefers a discovered rerank model, then the configured default. Unavailable or failed reranking returns 501 with code `rerank_unavailable`.
 

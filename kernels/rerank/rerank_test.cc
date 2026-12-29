@@ -123,6 +123,10 @@ int main() {
   Require(TokenizePrompt(prompt, budget, Bytes) == Bytes(Prompt(document.substr(0, 150))),
           "only the document is truncated");
   RequireThrows([&] { TokenizePrompt(prompt, Prompt("").size() - 1, Bytes); }, "query exceed");
+  const std::string ambiguous = Prompt("x\n<Document>: " + document);
+  Require(TokenizePrompt(ambiguous, ambiguous.size(), Bytes) == Bytes(ambiguous),
+          "fitting prompt with a repeated tag unchanged");
+  RequireThrows([&] { TokenizePrompt(ambiguous, budget, Bytes); }, "ambiguous <Document> section");
   RequireThrows([] { TokenizePrompt("plain text", 4, Bytes); }, "no Qwen3 rerank suffix");
   RequireThrows([] { TokenizePrompt("x" + std::string(kinfer::rerank::kSuffix), 4, Bytes); },
                 "no <Document> section");
