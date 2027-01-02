@@ -55,6 +55,8 @@ Two backends are built only when the platform lock declares their inputs, so a p
 
 No platform declares `sdcppRoot` yet; adding it to `native/dependencies.lock.json` is what turns the backend on for a Linux bundle.
 
+`sdcppRoot` cannot be exercised before the platform's first blocker is cleared. `linux-arm64-cuda-sm121` declares no `sdk.path`/`sdk.treeSha256` and lists "Pin Linux Arm64 Triton SDK/JNI and JavaCPP inputs" as a blocker, and `native-tools build` validates the SDK tree before it reaches the backend options — so the engine pin is the second step, not the first. Anything that points `sdcppRoot` at an unpinned checkout (a rolling stable-diffusion.cpp clone, for instance) produces a bundle whose backend cannot be rebuilt and whose digests mean nothing, which is why this repository ships no such entry.
+
 ## Compile, package, assemble
 
 After filling the lock with verified inputs:
