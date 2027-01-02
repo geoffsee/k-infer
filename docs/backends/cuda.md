@@ -36,7 +36,22 @@ cmake --install kernels/triton-cuda-backend/build
 
 Installation writes only into the local staging prefix, not the SDK. No administrator install is needed.
 
-The stage contains `backends/cuda/libtriton_cuda.so` and the driver-only `bin/k-infer-probe`. Use the [locked pipeline](../native-distributions.md) to add JNI, the dependency closure, and licenses; this stage alone is not a runtime bundle. The build also produces `lfm2_check`, a reference-comparison diagnostic. CUDA shares the BPE tokenizer source from the neighboring Metal backend directory; keep both source trees.
+The stage contains `backends/cuda/libtriton_cuda.so` and the driver-only `bin/k-infer-probe`. Use the [locked pipeline](../native-distributions.md) to add JNI, the dependency closure, and licenses; this stage alone is not a runtime bundle. The build also produces `lfm2_check`, a reference-comparison diagnostic, and `attention_test`, which builds from `src/attention_kernels.cuh` alone and needs neither the Triton SDK nor model weights. CUDA shares the BPE tokenizer source from the neighboring Metal backend directory; keep both source trees.
+
+## Attention and context length
+
+Prompt and decode rows both run `KAttentionStream`, a streaming online-softmax kernel: four warps split the key range and merge their (max, sum, output) partials, so no scratch buffer scales with the sequence. The previous `KAttention` kept one float per key in dynamic shared memory, which capped the context at the 32 KiB shared-memory budget and cannot launch near 32768 tokens; it stays in `attention_kernels.cuh` for A/B comparison only.
+
+`max_seq_len` therefore follows the checkpoint's position limit. KV memory grows linearly at `2 * num_hidden_layers * max_seq_len * num_key_value_heads * head_dim * 4` bytes, and the engine still runs one request at a time.
+
+Check the kernels against a double-precision host reference:
+
+```bash
+cmake --build kernels/triton-cuda-backend/build --target attention_test
+kernels/triton-cuda-backend/build/attention_test
+```
+
+It reports per-context timings for both kernels and exits non-zero on a parity failure.
 
 CMake accepts only architecture 121 for this variant. Runtime probes reject missing/incompatible drivers and non-sm_121 devices before full extraction.
 

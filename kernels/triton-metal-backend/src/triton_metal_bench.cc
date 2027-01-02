@@ -230,6 +230,7 @@ int main(int argc, char** argv) {
       std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/tritonserver/backends";
   int runs = 3;
   int decode_tokens = 64;
+  int long_prompt_tokens = 0;
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -245,6 +246,8 @@ int main(int argc, char** argv) {
       runs = std::stoi(argv[++i]);
     } else if (arg == "--decode-tokens" && i + 1 < argc) {
       decode_tokens = std::stoi(argv[++i]);
+    } else if (arg == "--long-prompt-tokens" && i + 1 < argc) {
+      long_prompt_tokens = std::stoi(argv[++i]);
     }
   }
 
@@ -321,6 +324,11 @@ int main(int argc, char** argv) {
       {"prefill_128", BuildSyntheticPrompt(105)},
       {"prefill_512", BuildSyntheticPrompt(455)},
   };
+  if (long_prompt_tokens > 0) {
+    // Exercises contexts past the old 4096-token attention ceiling.
+    cases.push_back({"prefill_" + std::to_string(long_prompt_tokens),
+                     BuildSyntheticPrompt(long_prompt_tokens - 64)});
+  }
 
   nlohmann::json report;
   report["model_name"] = model_name;

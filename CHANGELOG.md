@@ -10,6 +10,8 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Added
 
+- Tensor-unit attention for Metal prompt rows (`attn_flash_q8k32`): 8 query rows per threadgroup over 32-key matrix blocks, about twice as fast as the scalar path at long context with unchanged numerics. A native `triton_metal_attention_test` target compares both Metal attention kernels against a double-precision CPU reference across head dims 64/128/256 and contexts up to 8192 tokens. See [Metal backend](docs/backends/metal.md#attention-kernels).
+- CUDA `KAttentionStream`: streaming online-softmax attention with no sequence-length scratch, 3.5-3.9x faster than the shared-memory `KAttention` past a few hundred tokens and able to run contexts where the old kernel could not launch. `attention_test` gates both kernels against a double-precision host reference at contexts up to 32768 and reports per-context timings. See [CUDA backend](docs/backends/cuda.md#attention-and-context-length).
 - Qwen3-Reranker support through `POST /v1/rerank`, with a `task=rerank` `SCORE` output on the Metal (safetensors) and libllama (GGUF) backends. See [rerank](docs/api.md#rerank).
 - Desktop menu bar / tray control plane: live server, model and gateway-join status, notifications, server start/stop/restart, gateway pause/resume/reconnect, close-to-tray and a single-instance lock.
 - `GET /gateway/status` and a same-machine-only `POST /gateway/control` for the co-hosted gateway join client.
@@ -36,6 +38,9 @@ This history records project milestones, not Kotlin Toolchain versions. No appli
 
 ### Changed
 
+- Metal attention no longer keeps a fixed 4096-entry threadgroup score buffer: a streaming online-softmax kernel replaces it, so `max_seq_len` is bounded by the checkpoint rather than a 4096-token ceiling. The previous kernel also had an unsynchronized score-buffer read that could shift outputs at long context; both current kernels match the CPU reference to about 1e-6 relative. An 8192-token context now loads (Qwen3-0.6B: 1.75 GiB of KV cache) and a 4317-token prompt prefills end to end on real weights.
+- `triton_metal_bench` accepts `--long-prompt-tokens` to benchmark a context length of choice.
+- The CUDA engine's `max_seq_len` follows the checkpoint instead of a fixed 8192-token cap. On GB10 with LFM2.5 NVFP4/BF16 the engine reproduces the reference tokenization and top-1 tokens, with greedy prefixes of 32/32 and 23/32 reference tokens, 42 tok/s decode and 239 ms TTFT.
 - Replaced all repository Python tooling with Kotlin: `tools/native-tools` implements the native pipeline, which the `native-distribution` plugin now calls in-process, and the `tools/dev-tools` CLI (`./kotlin run -m dev-tools -- …`) provides the native commands, the Kover coverage gate, the model-store end-to-end check, and integration-test JSON checks. Python is no longer required.
 - Refactored the chat runtime, server routes, desktop app, and shared Compose UI into smaller units for the quality checks without changing APIs used by the server. `ModelLoadGateScreen` now takes `GateActions`; the platform classes are `PlatformJvm`/`PlatformWasmJs`. The OpenAI model properties are camelCase, and their JSON field names are unchanged.
 - Desktop registers one server shutdown hook per composition instead of adding one on every recomposition.

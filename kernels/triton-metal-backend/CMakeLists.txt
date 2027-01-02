@@ -84,6 +84,12 @@ install(TARGETS triton_metal
   RUNTIME DESTINATION "backends/metal"
 )
 
+# Metal-only kernel test: compiles the engine's MSL at runtime, so it needs no
+# Triton runtime or offline Metal toolchain. Includes the shader header directly.
+add_executable(triton_metal_attention_test test/attention_test.mm)
+target_compile_options(triton_metal_attention_test PRIVATE -fobjc-arc -O2 -Wall -Wextra)
+target_link_libraries(triton_metal_attention_test PRIVATE "-framework Metal" "-framework Foundation")
+
 add_executable(k-infer-probe ../native-probe/metal.mm)
 target_compile_options(k-infer-probe PRIVATE -fobjc-arc)
 target_link_libraries(k-infer-probe PRIVATE "-framework Metal" "-framework Foundation")
