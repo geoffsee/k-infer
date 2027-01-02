@@ -50,7 +50,10 @@ internal class SettingsState(
                 token.startsWith("sk-") -> "openai"
                 else -> backend
             }
-        if (provider == "auto" || (provider != null && backend != "auto" && provider != backend)) {
+        // "auto" cannot be reconciled with a token, and an explicit provider that
+        // disagrees with the chosen backend would send the key to the wrong place.
+        val providerConflicts = provider == "auto" || (provider != null && backend != "auto" && provider != backend)
+        if (providerConflicts) {
             error = "Choose the provider that matches this token."
             return null
         }

@@ -7,11 +7,17 @@
 // Additionally, this file is subject to the Revenue Sharing Agreement terms
 // as defined in REVENUE-SHARING.md for covered organizations.
 
+// Every literal here is a hex colour in a theme table, so a named constant per
+// value would add indirection without adding meaning.
+@file:Suppress("MagicNumber")
+
 package org.gsio.kkt
 
 import androidx.compose.ui.graphics.Color
 
-internal class Palette(
+// A palette is a fixed record of theme colours; the wide parameter list is the
+// shape of the data, and value semantics are what callers compare.
+internal data class Palette(
     val name: String,
     val bgPrimary: Color,
     val bgSecondary: Color,

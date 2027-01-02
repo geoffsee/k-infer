@@ -25,25 +25,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-internal data class ParameterFields(
-    val tokens: String = "",
-    val temperature: String = "",
-    val prompt: String = "",
-    val thinking: Boolean = true,
-) {
-    private val options =
-        ChatParameters(
-            maxTokens = tokens.trim().toIntOrNull(),
-            temperature = temperature.trim().toDoubleOrNull(),
-            systemPrompt = prompt.trim().ifEmpty { null },
-            enableThinking = thinking,
-        )
-    val invalidLimit = tokens.isNotBlank() && (options.maxTokens ?: 0) < 1
-    val invalidTemp = temperature.isNotBlank() && (options.temperature ?: Double.NaN) !in 0.0..2.0
-    val valid = !invalidLimit && !invalidTemp
-    val parameters = options.takeUnless { it == ChatParameters() }
-}
-
 @Composable
 internal fun RequestPanel(
     state: ChatState,
@@ -55,81 +36,16 @@ internal fun RequestPanel(
     Row(modifier.fillMaxHeight().background(chatColors.surface)) {
         VerticalDivider(color = chatColors.border)
         Column(Modifier.padding(horizontal = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Request parameters", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = onClose) { Text("Close") }
-            }
+            PanelHeader(onClose)
             HorizontalDivider(color = chatColors.border)
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) controls@{
-                if (!state.supportsParameters) {
-                    val scope = rememberCoroutineScope()
-                    Text(
-                        if (state.health == null) {
-                            "Connect to check parameter support. Reset to send with defaults."
-                        } else {
-                            "This server only supports default settings for this backend. Reset any overrides to send."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = chatColors.secondaryText,
-                    )
-                    TextButton(onClick = { scope.launch { state.refreshHealth() } }) { Text("Check again") }
-                    return@controls
-                }
-                Text(
-                    "Changes apply to the next message. Leave fields blank for defaults.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = chatColors.secondaryText,
-                )
-                OutlinedTextField(
-                    value = fields.tokens,
-                    onValueChange = { state.fields = fields.copy(tokens = it) },
-                    label = { Text("Max output tokens") },
-                    placeholder = { Text(if (local) "96" else "Default") },
-                    isError = fields.invalidLimit,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (fields.invalidLimit) FieldError("Enter a positive whole number.")
-                OutlinedTextField(
-                    value = fields.temperature,
-                    onValueChange = { state.fields = fields.copy(temperature = it) },
-                    label = { Text("Temperature (0–2)") },
-                    placeholder = { Text(if (local) "0" else "Default") },
-                    isError = fields.invalidTemp,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (fields.invalidTemp) FieldError("Enter a number from 0 to 2.")
-                OutlinedTextField(
-                    value = fields.prompt,
-                    onValueChange = { state.fields = fields.copy(prompt = it) },
-                    label = { Text("System instructions") },
-                    placeholder = { Text("How should the assistant respond?") },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (local) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Thinking", style = MaterialTheme.typography.titleMedium)
-                            Text("On supported models", style = MaterialTheme.typography.bodySmall, color = chatColors.secondaryText)
-                        }
-                        Switch(
-                            modifier =
-                                Modifier.semantics {
-                                    contentDescription = "Thinking"
-                                },
-                            checked = fields.thinking,
-                            onCheckedChange = {
-                                state.fields =
-                                    fields.copy(thinking = it)
-                            },
-                        )
-                    }
+            ) {
+                if (state.supportsParameters) {
+                    ParameterControls(state = state, fields = fields, local = local)
+                } else {
+                    UnsupportedParametersNotice(state)
                 }
             }
             HorizontalDivider(color = chatColors.border)
@@ -137,6 +53,94 @@ internal fun RequestPanel(
                 Text("Reset to defaults")
             }
         }
+    }
+}
+
+@Composable
+private fun PanelHeader(onClose: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Request parameters", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        TextButton(onClick = onClose) { Text("Close") }
+    }
+}
+
+@Composable
+private fun UnsupportedParametersNotice(state: ChatState) {
+    val scope = rememberCoroutineScope()
+    Text(
+        if (state.health == null) {
+            "Connect to check parameter support. Reset to send with defaults."
+        } else {
+            "This server only supports default settings for this backend. Reset any overrides to send."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = chatColors.secondaryText,
+    )
+    TextButton(onClick = { scope.launch { state.refreshHealth() } }) { Text("Check again") }
+}
+
+@Composable
+private fun ParameterControls(
+    state: ChatState,
+    fields: ParameterFields,
+    local: Boolean,
+) {
+    Text(
+        "Changes apply to the next message. Leave fields blank for defaults.",
+        style = MaterialTheme.typography.bodySmall,
+        color = chatColors.secondaryText,
+    )
+    OutlinedTextField(
+        value = fields.tokens,
+        onValueChange = { state.fields = fields.copy(tokens = it) },
+        label = { Text("Max output tokens") },
+        placeholder = { Text(if (local) "96" else "Default") },
+        isError = fields.invalidLimit,
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    if (fields.invalidLimit) FieldError("Enter a positive whole number.")
+    OutlinedTextField(
+        value = fields.temperature,
+        onValueChange = { state.fields = fields.copy(temperature = it) },
+        label = { Text("Temperature (0–2)") },
+        placeholder = { Text(if (local) "0" else "Default") },
+        isError = fields.invalidTemp,
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    if (fields.invalidTemp) FieldError("Enter a number from 0 to 2.")
+    OutlinedTextField(
+        value = fields.prompt,
+        onValueChange = { state.fields = fields.copy(prompt = it) },
+        label = { Text("System instructions") },
+        placeholder = { Text("How should the assistant respond?") },
+        minLines = 3,
+        maxLines = 6,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    // Thinking is only meaningful against the local Triton engine.
+    if (local) ThinkingToggle(state = state, fields = fields)
+}
+
+@Composable
+private fun ThinkingToggle(
+    state: ChatState,
+    fields: ParameterFields,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Thinking", style = MaterialTheme.typography.titleMedium)
+            Text("On supported models", style = MaterialTheme.typography.bodySmall, color = chatColors.secondaryText)
+        }
+        Switch(
+            modifier =
+                Modifier.semantics {
+                    contentDescription = "Thinking"
+                },
+            checked = fields.thinking,
+            onCheckedChange = { state.fields = fields.copy(thinking = it) },
+        )
     }
 }
 
