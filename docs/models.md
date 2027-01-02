@@ -12,6 +12,7 @@ Checkpoint compatibility depends on architecture, tensor layout, and quantizatio
 | libllama | Qwen3-Reranker scoring | GGUF converted by the pinned llama.cpp converter with its `yes`/`no` classifier head |
 | Metal | Experimental image task | Procedural Metal image path with FLUX.2-klein labeling; not full validated checkpoint execution |
 | CUDA | `lfm2_moe` chat and embeddings | BF16 or ModelOpt NVFP4 layout; supported hybrid short-convolution/GQA/MoE geometry |
+| sdcpp | FLUX.2 image generation | stable-diffusion.cpp conversion of FLUX.2-klein/klein-base (GGUF or safetensors), its Qwen3-4B/8B text encoder, and the FLUX.2 VAE |
 
 CUDA currently requires head dimension 64, convolution kernel size 3, and no convolution bias. The code is not a general CUDA engine for arbitrary Llama, Qwen, GGUF, AWQ, GPTQ, or every FP4 layout.
 

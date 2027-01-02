@@ -74,3 +74,10 @@ if(K_INFER_LIBLLAMA)
   add_subdirectory(../triton-libllama-backend libllama)
   install(TARGETS triton_libllama LIBRARY DESTINATION backends/libllama)
 endif()
+
+# Image generation through stable-diffusion.cpp. Needs SD_CPP_ROOT to point at a
+# checkout whose CUDA build produced libstable-diffusion.a and the ggml archives.
+option(K_INFER_SDCPP "Build the stable-diffusion.cpp image backend" OFF)
+if(K_INFER_SDCPP)
+  add_subdirectory(../triton-sdcpp-backend sdcpp)
+endif()

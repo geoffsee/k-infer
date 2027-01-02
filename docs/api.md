@@ -93,7 +93,7 @@ Use a local or model-store image model ID. Without a model ID, the API prefers a
 
 Returns one base64-encoded PNG in `data[0].b64_json`. `n`, `quality`, `style`, and `response_format` do not alter the current implementation. Width/height are clamped to 64–1024; malformed sizes fall back to 512×512. Generation uses four steps and a prompt-derived seed.
 
-The Metal path is an experimental procedural implementation, not validated full FLUX checkpoint inference. CUDA image tasks are unsupported. Missing/failed image inference returns 501.
+The Metal path is an experimental procedural implementation, not validated full FLUX checkpoint inference. CUDA image generation requires a model repository using the `sdcpp` backend (FLUX.2 through stable-diffusion.cpp); without one, missing/failed image inference returns 501.
 
 ## App and management routes
 

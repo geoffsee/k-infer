@@ -55,6 +55,52 @@ It reports per-context timings for both kernels and exits non-zero on a parity f
 
 CMake accepts only architecture 121 for this variant. Runtime probes reject missing/incompatible drivers and non-sm_121 devices before full extraction.
 
+## Image generation (FLUX.2 via sdcpp)
+
+The `sdcpp` backend serves `task=image` through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT, ggml). It is a separate backend from `cuda` and does not use the LFM2 engine.
+
+Build it next to the CUDA backend. stable-diffusion.cpp has to be built with position-independent code, because its archives are linked into a shared library:
+
+```bash
+cmake -S /path/to/stable-diffusion.cpp -B /path/to/stable-diffusion.cpp/build \
+  -DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121 -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+cmake --build /path/to/stable-diffusion.cpp/build --parallel
+
+cmake -S kernels/triton-cuda-backend -B build/native/cuda \
+  -DTRITON_HOME=<verified SDK> \
+  -DK_INFER_SDCPP=ON -DSD_CPP_ROOT=/path/to/stable-diffusion.cpp
+```
+
+Without `-DCMAKE_POSITION_INDEPENDENT_CODE=ON` the link fails with `relocation R_AARCH64_ADR_PREL_PG_HI21 ... can not be used when making a shared object`. If the PIC build lives somewhere other than `$SD_CPP_ROOT/build`, pass `-DSD_CPP_BUILD_DIR=<that directory>`.
+
+`SD_CPP_ROOT` alone also builds `sdcpp_check`, the engine-level check binary, on hosts without a Triton SDK:
+
+```bash
+cmake -S kernels/triton-sdcpp-backend -B build/sdcpp -DSD_CPP_ROOT=/path/to/stable-diffusion.cpp
+cmake --build build/sdcpp --parallel
+build/sdcpp/sdcpp_check flux-2-klein-4b-Q8_0.gguf flux2-vae.safetensors Qwen3-4B-Q8_0.gguf "a lovely cat" 1024 1024 4 0 out.png
+```
+
+The model repository declares the three components, or omits them and lets the backend match `diffusion`/`vae`/`llm`-named files in the version directory. See [the example config](../kernels/triton-sdcpp-backend/examples/flux2-klein-4b/config.pbtxt).
+
+Triton contract: `PROMPT`, optional `NEGATIVE_PROMPT`, `WIDTH`, `HEIGHT`, `STEPS`, `SEED` (INT64), optional `CFG_SCALE`; outputs `IMAGE` (PNG bytes) and `METRICS` (JSON). Only one instance is supported — the engine holds a single context and serialises generation.
+
+Measured on GB10 (sm_121) with FLUX.2-klein-4B Q8_0, Qwen3-4B Q8_0 and the FLUX.2 VAE: 1024×1024 in four steps takes 7.5–7.7 s end to end, about 1.3 steps/s, with 8.4 GiB of weights resident.
+
+Two traps worth knowing: `ggml-cuda.cu` includes `<nvml.h>` unconditionally, so a host needs `libnvidia-ml-dev` even though only the NVML runtime ships with the driver; and image tensors come back as U8 `[C,W,H]` with the *first* axis contiguous, so treating them as planar channels produces a rainbow stripe pattern rather than an obvious error.
+
+### Running it under a Triton server
+
+With `libtriton_sdcpp.so` in `<backend-directory>/sdcpp/` and a model repository that has `flux2-klein-4b/config.pbtxt` plus a `1/` version directory, the server logs `Initialized custom Triton backend: sdcpp` and `sdcpp backend loaded model 'flux2-klein-4b' v1 (Flux.2 klein) on GPU: CUDA0`. A verified round trip on GB10 with Triton 2.76 took 7.6 s for 1024×1024 at four steps — the same 2,284,130-byte PNG the engine produces directly.
+
+The upstream arm64 release tarballs need two host packages that Ubuntu 24.04 does not have at the required versions:
+
+- `libdcgm.so.4` — install `datacenter-gpu-manager-4-cuda13`; the default `datacenter-gpu-manager` package ships soname 3 and the server fails with `libdcgm.so.4: cannot open shared object file`.
+- `OPENSSL_3.4.0` — `libtritonserver.so` from the newer releases is built against OpenSSL 3.4 while the distro provides 3.0.13, so it fails with `version 'OPENSSL_3.4.0' not found`. Build OpenSSL 3.4 into a private prefix and put it first on `LD_LIBRARY_PATH` rather than replacing the system library.
+
+HTTP clients should send `PROMPT` as a plain JSON string: Triton hands BYTES input to the backend verbatim, so a base64-encoded prompt reaches the model encoded and FLUX renders the base64 text as glyphs. `IMAGE` comes back as a JSON-escaped string rather than base64, using octal escapes that strict JSON parsers reject; the in-process C API client is unaffected because it reads the tensor bytes directly.
+
 ## Models and startup
 
 Only compatible `model_type: "lfm2_moe"` BF16 or ModelOpt NVFP4 checkpoints are supported. See [models](../models.md) for layout and geometry restrictions.

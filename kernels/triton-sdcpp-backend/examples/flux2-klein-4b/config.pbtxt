@@ -1,0 +1,34 @@
+# FLUX.2-klein-4B through the sdcpp backend.
+#
+# The three components are the ones the model card lists: the klein transformer,
+# its Qwen3-4B text encoder and the FLUX.2 VAE. Paths may be absolute or relative
+# to the model version directory; when omitted, the backend picks the first
+# .gguf/.safetensors file in the version directory whose name matches the
+# component.
+#
+#   diffusion_model: leejet/FLUX.2-klein-4B-GGUF flux-2-klein-4b-Q8_0.gguf
+#   llm:             unsloth/Qwen3-4B-GGUF Qwen3-4B-Q8_0.gguf
+#   vae:             black-forest-labs/FLUX.2-klein-4B vae/diffusion_pytorch_model.safetensors
+#
+# About 8.4 GiB of weights: 4.1 GiB transformer, 4.1 GiB encoder, 160 MiB VAE.
+name: "flux2-klein-4b"
+backend: "sdcpp"
+max_batch_size: 0
+input [
+  { name: "PROMPT" data_type: TYPE_STRING dims: [ 1 ] }
+]
+output [
+  { name: "IMAGE" data_type: TYPE_STRING dims: [ 1 ] },
+  { name: "METRICS" data_type: TYPE_STRING dims: [ 1 ] }
+]
+# One instance: the engine holds a single context and serialises generation.
+instance_group [ { count: 1 kind: KIND_CPU } ]
+parameters { key: "task" value: { string_value: "image" } }
+parameters { key: "diffusion_model" value: { string_value: "flux-2-klein-4b-Q8_0.gguf" } }
+parameters { key: "llm" value: { string_value: "Qwen3-4B-Q8_0.gguf" } }
+parameters { key: "vae" value: { string_value: "flux2-vae.safetensors" } }
+parameters { key: "width" value: { string_value: "1024" } }
+parameters { key: "height" value: { string_value: "1024" } }
+# klein is distilled: few steps, and CFG at 1.0 means the negative prompt is unused.
+parameters { key: "steps" value: { string_value: "4" } }
+parameters { key: "cfg_scale" value: { string_value: "1.0" } }
