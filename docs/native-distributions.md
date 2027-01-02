@@ -46,6 +46,15 @@ The pipeline verifies supplied inputs; it does not infer production approval fro
 
 Local acquisition is offline by default. Only `acquire --allow-download` permits downloads of declared HTTPS inputs with SHA-256 pins. Do not use that flag without authorization. The release lock currently has no downloadable artifacts. No command publishes artifacts or installs globally.
 
+### Optional backends
+
+Two backends are built only when the platform lock declares their inputs, so a platform without them produces the stock bundle:
+
+- `libllama` builds when an artifact has destination `lib/libllama.so.1`; `backends/libllama/libtriton_libllama.so` then ships beside `lib/libllama.so.1`.
+- `sdcpp` (FLUX.2 image generation) builds when the platform declares `sdcppRoot`, a path relative to the unpacked inputs that holds a stable-diffusion.cpp tree built with `-DCMAKE_POSITION_INDEPENDENT_CODE=ON`. The backend links that tree statically, so only `backends/sdcpp/libtriton_sdcpp.so` ships and its MIT notices must be pinned alongside it. An empty `sdcppRoot` counts as absent.
+
+No platform declares `sdcppRoot` yet; adding it to `native/dependencies.lock.json` is what turns the backend on for a Linux bundle.
+
 ## Compile, package, assemble
 
 After filling the lock with verified inputs:
