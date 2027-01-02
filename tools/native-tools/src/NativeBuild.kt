@@ -108,7 +108,7 @@ private fun cmakeConfigure(
         // stable-diffusion.cpp tree; the backend links it statically.
         if (config.includesSdcpp()) {
             args += "-DK_INFER_SDCPP=ON"
-            args += "-DSD_CPP_ROOT=${inputPath(job.inputs, config.sdcppRoot()).toString()}"
+            args += "-DSD_CPP_ROOT=${inputPath(job.inputs, config.sdcppRoot())}"
         } else {
             args += "-DK_INFER_SDCPP=OFF"
         }
