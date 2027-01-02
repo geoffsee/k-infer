@@ -1,5 +1,7 @@
 #include "lfm2_moe_engine.h"
 
+#include "attention_kernels.cuh"
+
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
 #include <fcntl.h>
@@ -28,7 +30,6 @@ double ElapsedMs(Clock::time_point a, Clock::time_point b) {
 }
 
 constexpr int kPrefillChunkMax = 64;
-constexpr int kHeadDim = 64;
 constexpr int kMaxExperts = 128;
 constexpr int kGemvMt = 4;
 
@@ -56,18 +57,6 @@ __device__ __forceinline__ float E2M1(int n) {
   const float m = (n & 1) ? 0.5f : 0.0f;
   const float mag = e == 0 ? m : (1.0f + m) * float(1 << (e - 1));
   return (n & 8) ? -mag : mag;
-}
-
-__device__ __forceinline__ float WarpSum(float v) {
-#pragma unroll
-  for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-  return v;
-}
-
-__device__ __forceinline__ float WarpMax(float v) {
-#pragma unroll
-  for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
-  return v;
 }
 
 __device__ __forceinline__ void LoadFp4Lut(float2* lut) {
@@ -239,68 +228,6 @@ __global__ void KHeadNormRope(
   const float c = cosf(ang), s = sinf(ang);
   v[lane] = a * c - b * s;
   v[lane + 32] = b * c + a * s;
-}
-
-__global__ void KAttention(
-    const float* __restrict__ q, const float* __restrict__ kc, const float* __restrict__ vc,
-    float* __restrict__ out, int pos0, int heads, int kv_heads, float scale) {
-  extern __shared__ float scores[];
-  __shared__ float qs[kHeadDim];
-  __shared__ float red[2 * kHeadDim];
-  __shared__ float stat[2];
-  const int m = blockIdx.x, h = blockIdx.y, tid = threadIdx.x;
-  const int kvh = h / (heads / kv_heads);
-  const int kv_dim = kv_heads * kHeadDim;
-  const int L = pos0 + m + 1;
-  if (tid < kHeadDim) qs[tid] = q[(size_t(m) * heads + h) * kHeadDim + tid];
-  __syncthreads();
-  float mx = -INFINITY;
-  for (int t = tid; t < L; t += blockDim.x) {
-    const float* kr = kc + size_t(t) * kv_dim + kvh * kHeadDim;
-    float d = 0.0f;
-#pragma unroll 16
-    for (int i = 0; i < kHeadDim; ++i) d += qs[i] * kr[i];
-    d *= scale;
-    scores[t] = d;
-    mx = fmaxf(mx, d);
-  }
-  mx = WarpMax(mx);
-  if ((tid & 31) == 0) red[tid / 32] = mx;
-  __syncthreads();
-  if (tid == 0) {
-    float v = red[0];
-    for (int i = 1; i < blockDim.x / 32; ++i) v = fmaxf(v, red[i]);
-    stat[0] = v;
-  }
-  __syncthreads();
-  float sum = 0.0f;
-  for (int t = tid; t < L; t += blockDim.x) {
-    const float e = __expf(scores[t] - stat[0]);
-    scores[t] = e;
-    sum += e;
-  }
-  sum = WarpSum(sum);
-  __syncthreads();
-  if ((tid & 31) == 0) red[tid / 32] = sum;
-  __syncthreads();
-  if (tid == 0) {
-    float v = 0.0f;
-    for (int i = 0; i < blockDim.x / 32; ++i) v += red[i];
-    stat[1] = v;
-  }
-  __syncthreads();
-  const int d = tid & (kHeadDim - 1);
-  const int half = tid / kHeadDim;
-  const int halves = blockDim.x / kHeadDim;
-  float acc = 0.0f;
-  for (int t = half; t < L; t += halves) acc += scores[t] * vc[size_t(t) * kv_dim + kvh * kHeadDim + d];
-  red[half * kHeadDim + d] = acc;
-  __syncthreads();
-  if (tid < kHeadDim) {
-    float v = 0.0f;
-    for (int i = 0; i < halves; ++i) v += red[i * kHeadDim + tid];
-    out[(size_t(m) * heads + h) * kHeadDim + tid] = v / stat[1];
-  }
 }
 
 // bcx row = [B | C | x] (3H). Depthwise causal conv (kernel 3) over B*x with a rolling 2-step state.
@@ -617,8 +544,10 @@ bool Lfm2MoeEngine::Initialize(const std::string& dir, std::string* err, int32_t
     config_.rope_theta = cfg.value("rope_theta", 10000.0f);
   }
   const int32_t max_pos = cfg.value("max_position_embeddings", 4096);
+  // Attention keeps no sequence-length-sized scratch, so the ceiling is the
+  // checkpoint's position limit rather than a fixed 8192-token cap.
   const int32_t cap = max_seq_override > 0 ? max_seq_override : 4096;
-  config_.max_seq_len = std::min({max_pos, cap, 8192});
+  config_.max_seq_len = std::max(1, std::min(max_pos, cap));
   for (const auto& t : cfg.at("layer_types")) config_.is_attention.push_back(t.get<std::string>() != "conv");
   if (config_.num_attention_heads <= 0 || config_.num_key_value_heads <= 0 ||
       config_.hidden_size % config_.num_attention_heads != 0 ||
@@ -876,9 +805,8 @@ bool Lfm2MoeEngine::Forward(const int32_t* tokens, int32_t M, int32_t pos0, int 
       KHeadNormRope<<<M * kvh, 32, 0, st>>>(I.k, L.k_ln, kvh, pos0, I.inv_freq, config_.norm_eps);
       CUDA_TRY(cudaMemcpyAsync(L.kc + size_t(pos0) * kvd, I.k, sizeof(float) * M * kvd, cudaMemcpyDeviceToDevice, st));
       CUDA_TRY(cudaMemcpyAsync(L.vc + size_t(pos0) * kvd, I.v, sizeof(float) * M * kvd, cudaMemcpyDeviceToDevice, st));
-      const size_t smem = sizeof(float) * size_t(pos0 + M);
-      KAttention<<<dim3(M, heads), 128, smem, st>>>(I.q, L.kc, L.vc, I.att, pos0, heads, kvh,
-                                                   1.0f / std::sqrt(float(kHeadDim)));
+      KAttentionStream<<<dim3(M, heads), 128, 0, st>>>(I.q, L.kc, L.vc, I.att, pos0, heads, kvh,
+                                                       1.0f / std::sqrt(float(kHeadDim)));
       linear(L.o, I.att, M, I.proj);
     } else {
       linear(L.in_proj, I.xn, M, I.big1);

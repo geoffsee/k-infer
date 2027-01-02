@@ -50,6 +50,13 @@ target_link_libraries(triton_cuda PRIVATE lfm2_moe_engine "${TRITON_HOME}/lib/li
 add_executable(lfm2_check src/lfm2_check.cc)
 target_link_libraries(lfm2_check PRIVATE lfm2_moe_engine)
 
+# Attention kernel test: builds from the header alone, so it needs neither the
+# Triton SDK nor model weights. Compares both kernels with a double-precision
+# host reference and reports per-context timings.
+add_executable(attention_test test/attention_test.cu)
+target_include_directories(attention_test PRIVATE src)
+target_compile_options(attention_test PRIVATE -O3)
+
 install(TARGETS triton_cuda
   LIBRARY DESTINATION "backends/cuda"
   RUNTIME DESTINATION "backends/cuda"

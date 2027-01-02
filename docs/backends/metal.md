@@ -56,7 +56,20 @@ The dense Qwen3 engine scores Qwen3-Reranker checkpoints from their original Hug
 
 With `task=rerank`, the engine prefills the formatted `PROMPT`, computes the last-token logits the same way generation does, and returns `p(yes)` from the tokenizer's `yes` and `no` tokens in the FP32 `SCORE` output. Loading fails if the tokenizer lacks either token.
 
-The Metal context defaults to 2048 tokens and is capped at 4096 even when `max_seq_len` is larger. The official Qwen3-Reranker example uses 8192 tokens. Longer pairs keep the prefix, instruction, query, and assistant suffix and lose the end of the document. A pair whose instruction and query alone exceed the context is rejected.
+The Metal context defaults to 2048 tokens. Set the `max_seq_len` model parameter to raise it; the limit is the checkpoint's `max_position_embeddings`, not a fixed ceiling, because attention keeps no sequence-length-sized scratch buffer. The official Qwen3-Reranker example uses 8192 tokens and now fits. Longer pairs keep the prefix, instruction, query, and assistant suffix and lose the end of the document. A pair whose instruction and query alone exceed the context is rejected.
+
+KV cache memory grows linearly with the context: `2 * num_hidden_layers * max_seq_len * num_key_value_heads * head_dim * 4` bytes. An 8192-token Qwen3-Reranker-4B context needs about 2.4 GB.
+
+## Attention kernels
+
+Prompt rows run through a tensor-unit kernel (`attn_flash_q8k32`) that processes 8 query rows per threadgroup over 32-key matrix blocks; a single decode row stays on the streaming online-softmax kernel (`gqa_attention_tiled`), which also serves `head_dim` above 128. Both are validated against a double-precision CPU reference by the Metal kernel test:
+
+```bash
+cmake --build build/native/metal --target triton_metal_attention_test
+./build/native/metal/triton_metal_attention_test
+```
+
+The test needs no Triton runtime or offline Metal toolchain: it compiles the engine's MSL source at runtime.
 
 To check a rerank model, build the shared rerank tests and run them against a repository:
 
