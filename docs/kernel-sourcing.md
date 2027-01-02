@@ -200,6 +200,12 @@ Still open, in order: prefill GEMM (the Metal tensor-unit kernel is at
 ~700 GFLOP/s of a ~13 TFLOP/s fp32 matrix ceiling, held back by per-block
 softmax serialization), Metal MoE, CUDA tensor cores, and continuous batching.
 
+Image generation did not need new kernels. FLUX.2 runs through
+stable-diffusion.cpp (MIT, ggml) behind the new `sdcpp` backend, which supplies
+the convs, group norms and VAE decode we do not have. That is the same pattern as
+the libllama backend: adopt a maintained ggml engine rather than reimplement one.
+On GB10, FLUX.2-klein-4B generates 1024x1024 in four steps in 7.5 s.
+
 ## Machine notes
 
 - The M4 Max box's CommandLineTools ship SDK 27.0 whose `.tbd` stubs the bundled
