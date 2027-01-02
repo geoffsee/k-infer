@@ -124,6 +124,9 @@ private fun copyFirstParty(
     val backend = backendOf(context.target)
     val paths = mutableListOf("backends/$backend/libtriton_$backend.so", "bin/k-infer-probe")
     if (context.target == LINUX_CUDA && config.includesLibllama()) paths += "backends/libllama/libtriton_libllama.so"
+    // The sdcpp backend carries stable-diffusion.cpp and ggml inside its own .so, so
+    // nothing else has to ship beside it.
+    if (context.target == LINUX_CUDA && config.includesSdcpp()) paths += "backends/sdcpp/libtriton_sdcpp.so"
     for (relative in paths) {
         val destination = context.bundle.resolve(relative)
         Files.createDirectories(destination.parent)

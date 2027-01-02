@@ -125,6 +125,18 @@ class NativeBundleTest {
     }
 
     @Test
+    fun sdcppBackendRequiresAPinnedTree() {
+        val withoutTree = buildJsonObject { put("gpu", "sm_121") }
+        assertFalse(withoutTree.includesSdcpp())
+        val declared = buildJsonObject { put("sdcppRoot", "sdk/stable-diffusion") }
+        assertTrue(declared.includesSdcpp())
+        assertEquals("sdk/stable-diffusion", declared.sdcppRoot())
+        // An empty string is not a declaration: the backend would have nothing to link.
+        val blank = buildJsonObject { put("sdcppRoot", "") }
+        assertFalse(blank.includesSdcpp())
+    }
+
+    @Test
     fun volatileSystemLicenseMatchesAbsoluteLinuxPathsOnly() {
         val systemDoc =
             buildJsonObject {

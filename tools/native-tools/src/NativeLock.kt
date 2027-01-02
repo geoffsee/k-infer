@@ -95,3 +95,13 @@ internal fun maxVersion(values: List<String>): String = values.reduce { best, ne
 
 internal fun JsonObject.includesLibllama(): Boolean =
     arr("artifacts").any { it.asObject("artifact")["destination"].stringOrNull() == "lib/libllama.so.1" }
+
+/**
+ * True when the platform declares a stable-diffusion.cpp tree, which enables the `sdcpp` image backend.
+ * Unlike libllama there is no shared library to ship: the backend links the engine statically, so the
+ * lock only has to say where the pinned tree is unpacked.
+ */
+internal fun JsonObject.includesSdcpp(): Boolean = this["sdcppRoot"].stringOrNull().isNullOrEmpty().not()
+
+/** The pinned stable-diffusion.cpp tree, relative to the platform's unpacked inputs. */
+internal fun JsonObject.sdcppRoot(): String = str("sdcppRoot")

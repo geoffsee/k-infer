@@ -103,6 +103,15 @@ private fun cmakeConfigure(
     } else {
         args += "-DCMAKE_CUDA_ARCHITECTURES=121"
         args += "-DK_INFER_LIBLLAMA=${if (config.includesLibllama()) "ON" else "OFF"}"
+
+        // Image generation is optional and off unless the lock declares a pinned
+        // stable-diffusion.cpp tree; the backend links it statically.
+        if (config.includesSdcpp()) {
+            args += "-DK_INFER_SDCPP=ON"
+            args += "-DSD_CPP_ROOT=${inputPath(job.inputs, config.sdcppRoot()).toString()}"
+        } else {
+            args += "-DK_INFER_SDCPP=OFF"
+        }
     }
     val prefixes = config.arr("cmakePrefixes").map { inputPath(job.inputs, it.stringOrNull()).toString() }
     if (prefixes.isNotEmpty()) args += "-DCMAKE_PREFIX_PATH=${prefixes.joinToString(";")}"
