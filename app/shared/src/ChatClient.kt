@@ -23,6 +23,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
 
+// Thin facade over the server's routes: one function per endpoint keeps the
+// call sites readable, so splitting the class would only add indirection.
+@Suppress("TooManyFunctions")
 class ChatClient(
     baseUrl: String = "http://localhost:8080",
     private val http: HttpClient =

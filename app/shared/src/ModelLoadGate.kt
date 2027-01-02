@@ -98,6 +98,17 @@ data class GateActions(
     val onContinueAnyway: (() -> Unit)? = null,
 )
 
+// One Compose tree with a branch per load state; the states share the layout.
+// Indeterminate sweep duration for the progress bar, in milliseconds.
+private const val PROGRESS_SWEEP_MS = 1400
+
+// Percentages arrive as 0..100; Compose progress takes a 0f..1f fraction.
+private const val PERCENT_MAX = 100
+
+// How many recent pipeline stages the inline progress list keeps visible.
+private const val VISIBLE_STAGES = 4
+
+@Suppress("LongMethod", "CyclomaticComplexMethod")
 @Composable
 fun ModelLoadGateScreen(
     title: String,
@@ -114,7 +125,7 @@ fun ModelLoadGateScreen(
             targetValue = 1.08f,
             animationSpec =
                 infiniteRepeatable(
-                    animation = tween(1400, easing = LinearEasing),
+                    animation = tween(PROGRESS_SWEEP_MS, easing = LinearEasing),
                     repeatMode = RepeatMode.Reverse,
                 ),
             label = "boot-pulse-scale",
@@ -169,7 +180,7 @@ fun ModelLoadGateScreen(
                 val pct = progress?.percent
                 if (progress?.state == "loading" && pct != null) {
                     LinearProgressIndicator(
-                        progress = { pct.coerceIn(0, 100) / 100f },
+                        progress = { pct.coerceIn(0, PERCENT_MAX) / PERCENT_MAX.toFloat() },
                         modifier =
                             Modifier
                                 .fillMaxWidth()
@@ -260,6 +271,8 @@ fun ModelLoadGateScreen(
     }
 }
 
+// One Compose tree: progress bar, label and cancel share one box.
+@Suppress("LongMethod")
 @Composable
 fun ModelLoadInlineProgress(
     progress: ModelLoadProgress?,
@@ -279,7 +292,7 @@ fun ModelLoadInlineProgress(
         val pct = progress.percent
         if (pct != null) {
             LinearProgressIndicator(
-                progress = { pct.coerceIn(0, 100) / 100f },
+                progress = { pct.coerceIn(0, PERCENT_MAX) / PERCENT_MAX.toFloat() },
                 modifier =
                     Modifier
                         .fillMaxWidth()
@@ -319,7 +332,7 @@ fun ModelLoadInlineProgress(
                 OutlinedButton(onClick = onCancel) { Text("Cancel") }
             }
         }
-        progress.stages.filter { it.state == "active" || it.state == "done" }.takeLast(4).forEach { stage ->
+        progress.stages.filter { it.state == "active" || it.state == "done" }.takeLast(VISIBLE_STAGES).forEach { stage ->
             val marker = if (stage.state == "done") "✓" else "→"
             Text(
                 text = "$marker ${stage.label}",

@@ -78,11 +78,7 @@ fun hostProvidedArtifact(
 fun volatileSystemLicense(
     spec: JsonObject,
     target: String,
-): Boolean {
-    if (target != LINUX_CUDA) return false
-    val path = spec["path"].stringOrNull() ?: return false
-    return path.startsWith("/")
-}
+): Boolean = target == LINUX_CUDA && (spec["path"].stringOrNull()?.startsWith("/") == true)
 
 /** Compares dotted numeric versions component by component; a longer version wins a shared prefix. */
 fun compareVersions(

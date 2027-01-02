@@ -76,6 +76,8 @@ fun App(chatClient: ChatClient = remember { ChatClient() }) {
     KInferTheme { ChatContent(state, chatClient) }
 }
 
+// One Compose tree: screen layout, list and side panel share the same state.
+@Suppress("LongMethod")
 @Composable
 private fun ChatContent(
     state: ChatState,
@@ -178,6 +180,8 @@ private fun ChatContent(
     }
 }
 
+// Compose screens pass state and callbacks explicitly by convention.
+@Suppress("LongParameterList")
 @Composable
 private fun TopBar(
     compact: Boolean,
@@ -330,6 +334,8 @@ private fun EmptyChatHint(
     }
 }
 
+// One Compose tree: chips and the model picker lay out together.
+@Suppress("LongMethod")
 @Composable
 private fun StatusStrip(state: ChatState) {
     val health = state.health
@@ -463,6 +469,8 @@ private fun StatusChip(
     }
 }
 
+// One Compose tree: bubble chrome and its content cannot be laid out apart.
+@Suppress("LongMethod")
 @Composable
 private fun MessageBubble(message: ChatMessage) {
     val mine = message.role == ChatRole.User
@@ -531,6 +539,8 @@ private fun MessageBubble(message: ChatMessage) {
     }
 }
 
+// One Compose tree; the parameters are the composer's own state and callbacks.
+@Suppress("LongMethod", "LongParameterList")
 @Composable
 private fun ComposerBar(
     draft: String,

@@ -1,3 +1,7 @@
+// Theme colours and blend factors are data: naming every literal would only
+// rename it. Sizes and durations elsewhere in the module stay named.
+@file:Suppress("MagicNumber")
+
 package org.gsio.kkt
 
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +23,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.gsio.kkt.resources.Res
@@ -46,7 +51,28 @@ internal val LocalThemeState = staticCompositionLocalOf { ThemeState() }
 private val LocalColors = staticCompositionLocalOf { ChatColors(palettes.first()) }
 internal val chatColors: ChatColors @Composable get() = LocalColors.current
 
-private fun Color.contrastingText() = if (luminance() > 0.179f) Color.Black else Color.White
+// Luminance above which black text reads better than white on a filled surface.
+private const val LIGHT_SURFACE_LUMINANCE = 0.179f
+
+// Accents dimmer than this lose contrast against the dark background, so the
+// palette's purple stands in for them.
+private const val ACCENT_LUMINANCE_FLOOR = 0.19f
+
+// How far a colour is blended toward its base: accent and live variants, subtle
+// text, and the error container respectively.
+private const val ACCENT_MUTE_MIX = 0.4f
+private const val SUBTLE_TEXT_MIX = 0.72f
+private const val ERROR_CONTAINER_MIX = 0.2f
+
+// Studio-only shades that no palette supplies.
+private val STUDIO_ACCENT_MUTED = Color(0xFF8F6840)
+private val STUDIO_LIVE_MUTED = Color(0xFF3D7A72)
+private val STUDIO_USER_BUBBLE = Color(0xFF2A382C)
+private val STUDIO_ASSISTANT_BUBBLE = Color(0xFF1A2430)
+private val STUDIO_ATMOSPHERE_TOP = Color(0xFF121A22)
+private val STUDIO_ATMOSPHERE_BOTTOM = Color(0xFF0C1218)
+
+private fun Color.contrastingText() = if (luminance() > LIGHT_SURFACE_LUMINANCE) Color.Black else Color.White
 
 internal class ChatColors(
     p: Palette,
@@ -56,21 +82,21 @@ internal class ChatColors(
     val surface = p.bgSecondary
     val panel = p.bgTertiary
     val border = p.border
-    val accent = if (p.blue.luminance() < 0.19f) p.purple else p.blue
-    val accentMuted = if (studio) Color(0xFF8F6840) else lerp(accent, p.fgSecondary, 0.4f)
+    val accent = if (p.blue.luminance() < ACCENT_LUMINANCE_FLOOR) p.purple else p.blue
+    val accentMuted = if (studio) STUDIO_ACCENT_MUTED else lerp(accent, p.fgSecondary, ACCENT_MUTE_MIX)
     val live = p.cyan
-    val liveMuted = if (studio) Color(0xFF3D7A72) else lerp(live, p.fgSecondary, 0.4f)
+    val liveMuted = if (studio) STUDIO_LIVE_MUTED else lerp(live, p.fgSecondary, ACCENT_MUTE_MIX)
     val text = p.fgPrimary
     val secondaryText = p.fgSecondary
-    val subtleText = if (studio) p.fgMuted else lerp(p.fgMuted, p.fgSecondary, 0.72f)
+    val subtleText = if (studio) p.fgMuted else lerp(p.fgMuted, p.fgSecondary, SUBTLE_TEXT_MIX)
     val danger = p.red
     val cursor = p.cursor
-    val userBubble = if (studio) Color(0xFF2A382C) else p.selection
-    val assistantBubble = if (studio) Color(0xFF1A2430) else panel
+    val userBubble = if (studio) STUDIO_USER_BUBBLE else p.selection
+    val assistantBubble = if (studio) STUDIO_ASSISTANT_BUBBLE else panel
     val atmosphere =
         Brush.verticalGradient(
             if (studio) {
-                listOf(Color(0xFF121A22), background, Color(0xFF0C1218))
+                listOf(STUDIO_ATMOSPHERE_TOP, background, STUDIO_ATMOSPHERE_BOTTOM)
             } else {
                 listOf(surface, background, background)
             },
@@ -98,7 +124,7 @@ internal class ChatColors(
             outlineVariant = p.lineHighlight,
             error = danger,
             onError = danger.contrastingText(),
-            errorContainer = lerp(background, danger, 0.2f),
+            errorContainer = lerp(background, danger, ERROR_CONTAINER_MIX),
             onErrorContainer = text,
         )
 }
@@ -110,6 +136,23 @@ private val KInferShapes =
         medium = RoundedCornerShape(14.dp),
         large = RoundedCornerShape(20.dp),
         extraLarge = RoundedCornerShape(28.dp),
+    )
+
+// Typography rows differ only in family, weight and metrics, so each row is one
+// call; letterSpacing stays optional because most styles leave it unset.
+private fun textStyle(
+    family: FontFamily,
+    weight: FontWeight,
+    size: Int,
+    lineHeight: Int,
+    letterSpacing: Double? = null,
+): TextStyle =
+    TextStyle(
+        fontFamily = family,
+        fontWeight = weight,
+        fontSize = size.sp,
+        lineHeight = lineHeight.sp,
+        letterSpacing = letterSpacing?.sp ?: TextUnit.Unspecified,
     )
 
 @Composable
@@ -127,106 +170,19 @@ private fun rememberKInferTypography(): Typography {
         )
     return remember(sans, mono) {
         Typography(
-            displayLarge =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 40.sp,
-                    lineHeight = 46.sp,
-                    letterSpacing = (-0.5).sp,
-                ),
-            headlineLarge =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 30.sp,
-                    lineHeight = 36.sp,
-                    letterSpacing = (-0.3).sp,
-                ),
-            headlineMedium =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 26.sp,
-                    lineHeight = 32.sp,
-                    letterSpacing = (-0.2).sp,
-                ),
-            headlineSmall =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 22.sp,
-                    lineHeight = 28.sp,
-                    letterSpacing = (-0.2).sp,
-                ),
-            titleLarge =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 18.sp,
-                    lineHeight = 24.sp,
-                ),
-            titleMedium =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                    letterSpacing = 0.1.sp,
-                ),
-            titleSmall =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    letterSpacing = 0.15.sp,
-                ),
-            bodyLarge =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 16.sp,
-                    lineHeight = 24.sp,
-                ),
-            bodyMedium =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 14.sp,
-                    lineHeight = 21.sp,
-                ),
-            bodySmall =
-                TextStyle(
-                    fontFamily = sans,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                ),
-            labelLarge =
-                TextStyle(
-                    fontFamily = mono,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    letterSpacing = 0.4.sp,
-                ),
-            labelMedium =
-                TextStyle(
-                    fontFamily = mono,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    letterSpacing = 0.3.sp,
-                ),
-            labelSmall =
-                TextStyle(
-                    fontFamily = mono,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                    letterSpacing = 0.4.sp,
-                ),
+            displayLarge = textStyle(sans, FontWeight.SemiBold, 40, 46, -0.5),
+            headlineLarge = textStyle(sans, FontWeight.SemiBold, 30, 36, -0.3),
+            headlineMedium = textStyle(sans, FontWeight.SemiBold, 26, 32, -0.2),
+            headlineSmall = textStyle(sans, FontWeight.SemiBold, 22, 28, -0.2),
+            titleLarge = textStyle(sans, FontWeight.SemiBold, 18, 24),
+            titleMedium = textStyle(sans, FontWeight.Medium, 15, 22, 0.1),
+            titleSmall = textStyle(sans, FontWeight.Medium, 13, 18, 0.15),
+            bodyLarge = textStyle(sans, FontWeight.Normal, 16, 24),
+            bodyMedium = textStyle(sans, FontWeight.Normal, 14, 21),
+            bodySmall = textStyle(sans, FontWeight.Normal, 12, 17),
+            labelLarge = textStyle(mono, FontWeight.Medium, 12, 16, 0.4),
+            labelMedium = textStyle(mono, FontWeight.Normal, 11, 15, 0.3),
+            labelSmall = textStyle(mono, FontWeight.Normal, 10, 14, 0.4),
         )
     }
 }

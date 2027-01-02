@@ -17,6 +17,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
+// Covers the whole assemble/pack pipeline; the size is the coverage.
+@Suppress("LargeClass")
 class NativePipelineTest {
     private val fixture = NativeFixture()
     private val root = fixture.root
